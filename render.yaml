@@ -1,0 +1,30 @@
+# Render Blueprint: deploys GymOn as ONE web service straight from this repo.
+# Free plan note: the disk is ephemeral — accounts, passkeys and workouts reset on every
+# restart/spin-down. Attach a paid disk (disk: below) for permanent data.
+services:
+  - type: web
+    name: gymon
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATA_DIR
+        value: /data
+      - key: PASSWORD_LOGIN
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ALLOW_GUEST
+        value: "1"
+      # Set these to your service's hostname once Render assigns it, then redeploy.
+      # RP_ID is the bare hostname; ORIGIN is the full https origin. Passkeys bind to RP_ID.
+      - key: RP_ID
+        sync: false
+      - key: ORIGIN
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
