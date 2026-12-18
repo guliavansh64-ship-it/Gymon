@@ -6,7 +6,7 @@ services:
     name: gymon
     runtime: docker
     plan: free
-    dockerfilePath: ./deploy/render/Dockerfile
+    dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /api/health
     envVars:

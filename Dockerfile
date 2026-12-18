@@ -1,6 +1,6 @@
 # GymOn on Render (and any one-container host): the frontend build and the Node API served
 # on ONE port by nginx, so the whole app lives on a single HTTPS origin, as passkeys need.
-# Build from the repo root: docker build -f deploy/render/Dockerfile .
+# Build from the repo root: docker build .  (Render picks this up automatically.)
 
 # --- 1. Build the React frontend (same layout as web/Dockerfile) ---
 FROM node:26-alpine AS build
