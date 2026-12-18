@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { DEMO } from '../lib/demo.js'
+import { androidLogin } from '../lib/android-auth.js'
+import { isEmbeddedSession } from '../lib/android-embedded-server.js'
+import { offlineBuild } from '../lib/build-caps.js'
 import { t } from '../lib/i18n.js'
 import { connectionView, actionLabel, syncNowWithToast, pairAgain, connectServer, signInAgain, useOnline } from './ServerSync.jsx'
 import Icon from './Icon.jsx'
@@ -43,11 +46,13 @@ function useConnection() {
   const sync = useStore(s => s.sync)
   const guest = useStore(s => s.isGuest())
   const onboarding = useStore(s => s.needsMobileOnboarding)
-  const online = useOnline()
+  const online = useOnline() || isEmbeddedSession()
   const status = sync?.status
   const waited = usePendingWaited(status)
 
-  const view = connectionView(sync, { online })
+  const view = androidLogin && !offlineBuild() && guest && !user && status === 'local'
+    ? { tone: 'quiet', icon: 'lock', action: 'signin', banner: t('Guest mode: your data lives only in this browser.') }
+    : connectionView(sync, { online })
   // Signed out on the web, the sign-in screen is the whole app: it hears only that the server
   // ended the session, and that the changes are still here.
   const show = !DEMO && !onboarding && !!view?.banner && (!!user || guest || status === 'auth') && (status !== 'pending' || waited)
@@ -104,7 +109,7 @@ export default function SyncBanner() {
     connect: connectServer,
     // Signed in, or with a session the server ended: the passkey right here. A guest goes to
     // Settings, where signing in sits next to creating a profile.
-    signin: () => (user || status === 'auth' ? signInAgain() : nav('/settings/account')),
+    signin: () => (user || status === 'auth' ? signInAgain() : nav('/login')),
   }[view.action]
   const label = actionLabel(view)
   const inner = <>

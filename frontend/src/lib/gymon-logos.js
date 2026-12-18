@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { accentPair, cleanHex } from './accent.js'
 import { isOn } from './modules.js'
 import { seasonNow } from './season-clock.js'
 import { activeSeason, available, seasonAccent, seasonChoice } from './seasonal.js'
@@ -217,13 +218,17 @@ export function shownGymonLogos(now = seasonNow()) {
  * Resolves the active GymOn logo automatically according to manual selection, active seasonal
  * theme settings, current festival date windows, and current season.
  */
+export const LOGO_BRAND_LOCKED = true
+export const BRAND_STORAGE_KEY = 'gym_brand_v1'
+
 export function resolveGymonLogo(S, now = seasonNow()) {
-  const seasonal = S?.seasonal || {}
+  const prefs = LOGO_BRAND_LOCKED ? null : S
+  const seasonal = prefs?.seasonal || {}
   const manual = seasonal.logoTheme
   if (manual && manual !== 'auto' && LOGO_BY_ID[manual] && logoAvailable(LOGO_BY_ID[manual], now)) {
     return { ...LOGO_BY_ID[manual], reason: 'manual' }
   }
-  if (S && !isOn(S, 'seasonal')) {
+  if (prefs && !isOn(prefs, 'seasonal')) {
     return { ...LOGO_BY_ID.default, reason: 'default' }
   }
 
@@ -231,7 +236,7 @@ export function resolveGymonLogo(S, now = seasonNow()) {
   for (const entry of GYMON_LOGOS) {
     if (entry.kind !== 'festival') continue
     if (!logoAvailable(entry, now)) continue
-    if ((entry.id === 'christmas' || entry.id === 'halloween') && seasonChoice(S, entry.id) === 'off') continue
+    if (prefs && (entry.id === 'christmas' || entry.id === 'halloween') && seasonChoice(prefs, entry.id) === 'off') continue
     if (seasonal[entry.id] === 'off') continue
     if (entry.match(now)) return { ...entry, reason: 'festival' }
   }
@@ -245,7 +250,7 @@ export function resolveGymonLogo(S, now = seasonNow()) {
   }
 
   // If Halloween seasonal decorations are showing (e.g. Oct 1-30 with no festival override), match it.
-  const activeOverlay = activeSeason(S, now)
+  const activeOverlay = activeSeason(prefs, now)
   if (activeOverlay === 'halloween') {
     return { ...LOGO_BY_ID.halloween, reason: 'theme' }
   }
@@ -269,28 +274,51 @@ export function logoColorsMode(S) {
 /**
  * Resolves the effective app accent automatically:
  * 1) Explicit seasonal overlay colors (Spooky / Festive colors switch) if turned on.
- * 2) Active logo accent when logoColors is true, or in 'auto' whenever a season/festival is active.
+ * 2) Active logo accent when logoColors is true, or in 'auto' whenever a season/festival or manual logo is active.
  * 3) The user's own accent fallback otherwise.
  */
 export function resolveGymonAccent(S, fallbackAccent, now = seasonNow(), logo = resolveGymonLogo(S, now)) {
-  const explicitSeason = S ? seasonAccent(S, now) : null
+  const prefs = LOGO_BRAND_LOCKED ? null : S
+  const explicitSeason = prefs ? seasonAccent(prefs, now) : null
   if (explicitSeason) return explicitSeason
-  const mode = logoColorsMode(S)
-  const seasonalAllowed = !S || isOn(S, 'seasonal')
-  const autoMatch = mode === 'auto' && seasonalAllowed && logo?.id !== 'default' && logo?.reason !== 'default'
+  const mode = logoColorsMode(prefs)
+  const seasonalAllowed = !prefs || isOn(prefs, 'seasonal')
+  const autoMatch = mode === 'auto' && (seasonalAllowed || logo?.reason === 'manual') && logo?.id !== 'default' && logo?.reason !== 'default'
   if (mode === true || autoMatch) return logo?.hex || fallbackAccent
   return fallbackAccent
 }
 
-/** Updates browser favicon, Apple touch icon, and root dataset to match the active GymOn logo. */
-export function applyGymonBrandAssets(logo) {
+/** Updates browser favicon, Apple touch icon, root dataset, and optionally persists the splash cache. */
+export function applyGymonBrandAssets(logo, opts = {}) {
   if (typeof document === 'undefined' || !logo) return
+  const { persist = false, theme, accent } = opts && typeof opts === 'object' ? opts : {}
   const de = document.documentElement
   de.dataset.gymonTheme = logo.id
   de.style.setProperty('--gymon-theme-hex', logo.hex || '#ff7a1a')
   for (const rel of ['icon', 'apple-touch-icon']) {
     const el = document.querySelector(`link[rel="${rel}"]`)
     if (el && el.getAttribute('href') !== logo.src) el.setAttribute('href', logo.src)
+  }
+  const bootImg = document.querySelector('#boot img')
+  if (bootImg && bootImg.getAttribute('src') !== logo.src) bootImg.setAttribute('src', logo.src)
+  if (persist === true) {
+    const resolvedTheme = theme === 'light' || theme === 'dark'
+      ? theme
+      : (de.dataset.theme === 'light' ? 'light' : 'dark')
+    const bg = resolvedTheme === 'light' ? '#f2f2f7' : '#0c0e12'
+    const resolvedAccent = cleanHex(accent) || (accent ? accentPair(accent).accent : null) || logo.hex || '#ff7a1a'
+    try {
+      localStorage.setItem(BRAND_STORAGE_KEY, JSON.stringify({
+        id: logo.id,
+        src: logo.src,
+        hex: logo.hex || '#ff7a1a',
+        theme: resolvedTheme,
+        bg,
+        accent: resolvedAccent,
+        date: localIso(seasonNow()),
+        updatedAt: Date.now(),
+      }))
+    } catch { /* storage blocked or unavailable */ }
   }
 }
 
@@ -302,12 +330,13 @@ export function msUntilNextMidnight(now = new Date()) {
 
 // Reactive current-logo store so BrandLogo, BrandMark, favicons, and standalone AdminPortal
 // update immediately whenever S.seasonal, active theme, or the local date changes.
-let currentLogo = resolveGymonLogo(null)
+let currentLogo = null
 const logoSubs = new Set()
-export const getActiveGymonLogo = () => currentLogo
+export const getActiveGymonLogo = () => currentLogo || (currentLogo = resolveGymonLogo(null))
 export function setActiveGymonLogo(nextLogo) {
   if (!nextLogo) return
-  if (currentLogo.id === nextLogo.id && currentLogo.reason === nextLogo.reason) return
+  const cur = getActiveGymonLogo()
+  if (cur.id === nextLogo.id && cur.reason === nextLogo.reason) return
   currentLogo = nextLogo
   logoSubs.forEach(fn => fn())
 }

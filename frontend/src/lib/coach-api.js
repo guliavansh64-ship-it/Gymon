@@ -24,6 +24,8 @@ const IDLE_MS = 60000       // a Coach screen is open but nothing is running
 // is imported dynamically so none of it lands in a self-hosted bundle.
 let demoMod = null
 const demo = async () => (demoMod = demoMod || await import('./coach-demo.js'))
+let builtinMod = null
+const builtin = async () => (builtinMod = builtinMod || await import('./coach-builtin.js'))
 const S = () => useStore.getState().S
 // Each request says which language the app is in: a profile that never picked one has no stored
 // `lang` worth trusting — it is worked out per device (#303, lib/default-lang.js) — and the
@@ -35,6 +37,19 @@ const S = () => useStore.getState().S
 // like the web app does; nothing on the web or demo builds reaches this.
 let localMod = null
 const LOCAL = () => MOBILE && useStore.getState().coachLocal?.mode === 'byok'
+const GUEST = () => {
+  if (DEMO || LOCAL()) return false
+  const st = useStore.getState()
+  const mode = st.coachLocal?.mode
+  if (MOBILE) {
+    if (mode === 'builtin') return true
+    return !st.user && mode !== 'server' && mode !== 'byok' && mode !== 'off'
+  }
+  if (st.user) return false
+  if (typeof st.isGuest === 'function' && st.isGuest()) return true
+  if (st.user === null) return true
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem('gym_guest') === '1' } catch { return false }
+}
 const local = async () => {
   if (!localMod) {
     localMod = await import('./coach-local.js')
@@ -71,10 +86,10 @@ export const settleAwaited = id => { if (!id || awaited === id) awaited = null }
    provider and host on this device (lib/coach-consent.js). The demo answers locally and a model
    on your own network is not a third party, so neither asks. "Not now" rejects with code
    'declined' and `quiet`, which the screens let pass without a toast: you said no, you know. */
-export const coachVia = () => (DEMO ? 'demo' : LOCAL() ? 'device' : 'server')
+export const coachVia = () => (DEMO ? 'demo' : LOCAL() ? 'device' : GUEST() ? 'builtin' : 'server')
 export const isDeclined = e => e?.code === 'declined'
 export async function ensureAiConsent() {
-  if (DEMO) return true
+  if (DEMO || GUEST()) return true
   const { consentTarget, hasAiConsent, allowAi } = await import('./coach-consent.js')
   const target = consentTarget(await disclosure(), coachVia())
   if (!target || target.local || await hasAiConsent(target)) return true
@@ -96,7 +111,7 @@ export async function agreeCadence() {
  *  server, so this asks again. A yes moves them to the new one; "Not now" switches them off. */
 export async function recheckCadence() {
   const cadence = S()?.coach?.cadence
-  if (DEMO || LOCAL() || !cadence || cadence === 'off') return
+  if (DEMO || LOCAL() || GUEST() || !cadence || cadence === 'off') return
   const key = cadenceKey(await disclosure())
   if (S().coach.cadenceFor === key) return
   const { update } = useStore.getState()
@@ -114,7 +129,7 @@ export async function recheckCadence() {
  *  it waits for the Coach to be opened (recheckCadence), as before. */
 export async function adoptCadence() {
   const cadence = S()?.coach?.cadence
-  if (DEMO || LOCAL() || !cadence || cadence === 'off' || S().coach.cadenceFor) return false
+  if (DEMO || LOCAL() || GUEST() || !cadence || cadence === 'off' || S().coach.cadenceFor) return false
   const { consentTarget, hasAiConsent } = await import('./coach-consent.js')
   const info = await disclosure()
   const target = consentTarget(info, coachVia())
@@ -124,7 +139,7 @@ export async function adoptCadence() {
   return true
 }
 
-export const coachStatus = async () => DEMO ? (await demo()).demoStatus() : LOCAL() ? (await local()).localStatus() : api('/api/coach/status')
+export const coachStatus = async () => DEMO ? (await demo()).demoStatus() : LOCAL() ? (await local()).localStatus() : GUEST() ? (await builtin()).builtinStatus() : api('/api/coach/status')
 // The phone's vitals (sleep, heart rate, HRV, steps) go along only when the person shares health
 // with the Coach (Coach menu, What the Coach sees); they never sync, so the request carries them.
 async function vitalsForCoach(st) {
@@ -135,13 +150,13 @@ async function vitalsForCoach(st) {
     return h?.vitals ? vitalsSummary(h.vitals) : null
   } catch { return null }
 }
-const _requestReview = async note => DEMO ? (await demo()).demoReview(S()) : LOCAL() ? (await local()).localReview(S(), note, await vitalsForCoach(S())) : api('/api/coach/review', { method: 'POST', body: JSON.stringify({ note: note || '', lang: getLang(), vitals: await vitalsForCoach(S()) }) })
+const _requestReview = async note => DEMO ? (await demo()).demoReview(S()) : LOCAL() ? (await local()).localReview(S(), note, await vitalsForCoach(S())) : GUEST() ? (await builtin()).builtinReview(S(), note) : api('/api/coach/review', { method: 'POST', body: JSON.stringify({ note: note || '', lang: getLang(), vitals: await vitalsForCoach(S()) }) })
 export const requestReview = (...a) => asked(_requestReview)(...a).then(track)
-const _requestPlan = async intake => DEMO ? (await demo()).demoPlan(S(), intake) : LOCAL() ? (await local()).localPlan(S(), intake) : api('/api/coach/plan', { method: 'POST', body: JSON.stringify({ intake, lang: getLang() }) })
+const _requestPlan = async intake => DEMO ? (await demo()).demoPlan(S(), intake) : LOCAL() ? (await local()).localPlan(S(), intake) : GUEST() ? (await builtin()).builtinPlan(S(), intake) : api('/api/coach/plan', { method: 'POST', body: JSON.stringify({ intake, lang: getLang() }) })
 export const requestPlan = (...a) => asked(_requestPlan)(...a).then(track)
-const _refinePlan = async text => DEMO ? (await demo()).demoRefine(S()) : LOCAL() ? (await local()).localRefine(S(), text) : api('/api/coach/plan', { method: 'POST', body: JSON.stringify({ refine: text, lang: getLang() }) })
+const _refinePlan = async text => DEMO ? (await demo()).demoRefine(S()) : LOCAL() ? (await local()).localRefine(S(), text) : GUEST() ? (await builtin()).builtinRefine(S(), text) : api('/api/coach/plan', { method: 'POST', body: JSON.stringify({ refine: text, lang: getLang() }) })
 export const refinePlan = (...a) => asked(_refinePlan)(...a).then(track)
-const _requestDebrief = async workoutId => DEMO ? (await demo()).demoDebrief(S(), workoutId) : LOCAL() ? (await local()).localDebrief(S(), workoutId) : api('/api/coach/debrief', { method: 'POST', body: JSON.stringify({ workoutId: workoutId || null, lang: getLang() }) })
+const _requestDebrief = async workoutId => DEMO ? (await demo()).demoDebrief(S(), workoutId) : LOCAL() ? (await local()).localDebrief(S(), workoutId) : GUEST() ? (await builtin()).builtinDebrief(S(), workoutId) : api('/api/coach/debrief', { method: 'POST', body: JSON.stringify({ workoutId: workoutId || null, lang: getLang() }) })
 export const requestDebrief = (...a) => asked(_requestDebrief)(...a).then(track)
 // A question in the chat, answered in words (the `ask` job). The session running here goes along
 // (lib/coach-context.js): the server never holds it.
@@ -153,6 +168,10 @@ async function routinesForCoach(st, text) {
 const _askCoach = async text => {
   if (DEMO) return (await demo()).demoAsk(S(), text)
   const st = S()
+  if (GUEST()) {
+    const routines = await routinesForCoach(st, text)
+    return (await builtin()).builtinAsk(st, text, todayForCoach(st), null, routines)
+  }
   const [vitals, routines] = await Promise.all([vitalsForCoach(st), routinesForCoach(st, text)])
   return LOCAL() ? (await local()).localAsk(st, text, todayForCoach(st), vitals, routines)
     : api('/api/coach/ask', { method: 'POST', body: JSON.stringify({ text, today: todayForCoach(st), lang: getLang(), vitals, routines }) })
@@ -166,7 +185,7 @@ const _requestAdapt = async ({ entry, reason, text } = {}) => {
   const today = todayForCoach(st)
   if (!today) throw Object.assign(new Error(t('There’s no workout running.')), { code: 'invalid' })
   const body = { today, entry, reason: reason || 'other', text: String(text || '').trim(), activeId: st.active?.id || null }
-  return DEMO ? (await demo()).demoAdapt(st, body) : LOCAL() ? (await local()).localAdapt(st, body) : api('/api/coach/adapt', { method: 'POST', body: JSON.stringify({ ...body, lang: getLang() }) })
+  return DEMO ? (await demo()).demoAdapt(st, body) : LOCAL() ? (await local()).localAdapt(st, body) : GUEST() ? (await builtin()).builtinAdapt(st, body) : api('/api/coach/adapt', { method: 'POST', body: JSON.stringify({ ...body, lang: getLang() }) })
 }
 export const requestAdapt = (...a) => asked(_requestAdapt)(...a).then(track)
 // An automatic review, if one is due (lib/coach-schedule.js asks while the app is open). Only a
@@ -185,7 +204,7 @@ export async function scheduledReview() {
 // when it comes to the foreground, and says it once per proposal.
 const ANNOUNCED_KEY = 'gym_coach_announced'
 export async function scheduledNotice() {
-  if (DEMO || LOCAL() || !MOBILE) return null
+  if (DEMO || LOCAL() || GUEST() || !MOBILE) return null
   const p = (await api('/api/coach/status'))?.pending
   if (!p || p.trigger !== 'scheduled') return null
   try { if (localStorage.getItem(ANNOUNCED_KEY) === p.id) return null; localStorage.setItem(ANNOUNCED_KEY, p.id) } catch { /* said again next time, at worst */ }
@@ -215,11 +234,11 @@ async function announceProposal(pending) {
 
 // The room: anonymous medians across the profiles on this instance that opted in. Only a
 // server has a room; a phone with its own key and the demo both answer locally.
-export const cohortStats = async () => DEMO ? (await demo()).demoCohort(S()) : LOCAL() ? { ok: false, enabled: false } : api('/api/coach/cohort')
-export const setCohortShare = async share => (DEMO || LOCAL()) ? { ok: true, sharing: !!share } : api('/api/coach/cohort/share', { method: 'POST', body: JSON.stringify({ share: !!share }) })
-export const resolvePending = async body => DEMO ? (await demo()).demoResolve() : LOCAL() ? (await local()).localResolve(body) : api('/api/coach/pending/resolve', { method: 'POST', body: JSON.stringify(body) })
-export const forgetCoach = async () => DEMO ? (await demo()).demoResolve() : LOCAL() ? (await local()).localForget() : api('/api/coach/forget', { method: 'POST', body: '{}' })
-export const disclosure = async () => DEMO ? (await demo()).demoDisclosure() : LOCAL() ? (await local()).localDisclosure() : api('/api/coach/disclosure')
+export const cohortStats = async () => DEMO ? (await demo()).demoCohort(S()) : LOCAL() ? { ok: false, enabled: false } : GUEST() ? (await builtin()).builtinCohort() : api('/api/coach/cohort')
+export const setCohortShare = async share => (DEMO || LOCAL()) ? { ok: true, sharing: !!share } : GUEST() ? (await builtin()).builtinSetShare(share) : api('/api/coach/cohort/share', { method: 'POST', body: JSON.stringify({ share: !!share }) })
+export const resolvePending = async body => DEMO ? (await demo()).demoResolve() : LOCAL() ? (await local()).localResolve(body) : GUEST() ? (await builtin()).builtinResolve(body) : api('/api/coach/pending/resolve', { method: 'POST', body: JSON.stringify(body) })
+export const forgetCoach = async () => DEMO ? (await demo()).demoResolve() : LOCAL() ? (await local()).localForget() : GUEST() ? (await builtin()).builtinForget() : api('/api/coach/forget', { method: 'POST', body: '{}' })
+export const disclosure = async () => DEMO ? (await demo()).demoDisclosure() : LOCAL() ? (await local()).localDisclosure() : GUEST() ? (await builtin()).builtinDisclosure() : api('/api/coach/disclosure')
 
 /**
  * Live job/proposal state.

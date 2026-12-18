@@ -26,13 +26,13 @@ GymOn ships in two flavors from the same codebase:
 | | **Self-hosted** (this repo's default) | **Mobile app** (`VITE_MOBILE=1`) |
 |---|---|---|
 | Runs | in any browser, against your own server | natively on iPhone / Android (Capacitor shell) |
-| Accounts | passkey sign-in, one profile per person | none, the phone *is* the account |
-| Data | synced to your server, readable on desktop | stays on the device (file in the app's private storage) |
+| Accounts | passkey sign-in, one profile per person | local guest or a profile on your server |
+| Data | synced to your server, readable on desktop | stays on the device in guest mode; syncs when signed in |
 | Reminders | Web Push from your server | native local notifications, no server involved |
 | Exercise media | served by your server (`exercise-media/`) | packed into the app (`exercise-media/`) |
 
-The mobile flavor never talks to a backend by default: no sign-in screen, no sync, no
-telemetry. State is mirrored from `localStorage` into `opengym-state.json` in the app's
+The mobile flavor can run entirely on-device with no sync or account. A build with a configured
+server can also offer sign-in straight away. State is mirrored from `localStorage` into `opengym-state.json` in the app's
 private data directory on every change (iOS is allowed to evict WebView storage under
 pressure; the file mirror is the durable copy and is restored on launch). Backups go out
 through the OS share sheet instead of a browser download.
@@ -44,12 +44,23 @@ you can instead **connect it to a self-hosted GymOn server**: your data then liv
 synced the same way the browser PWA does, instead of only on the phone. This is a mode of the
 same app, not a different build or download.
 
-Passkeys can't be used for this: the app's WebView runs at its own origin, which never
-matches the real hostname WebAuthn needs. Instead you *pair* the device from a browser
-that's already signed in: Settings → Account → **"Pair the mobile app"** first asks you to confirm
-it's you (your passkey, or your password where password sign-in is on), then shows a one-time
-code (valid 5 minutes, and a new one is a tap away once it runs out); enter your server's address and that code in the app (same first-launch screen,
-or Settings → Account → **"Connect to my server"** later) to finish. Notes:
+Android shows the same login actions as the website and resolves the server address in the
+background (`VITE_DEFAULT_SERVER`, a previously saved server, or the local server on port 3000)
+without prompting for a server URL on the login screen. Passkey sign-in, registration, and
+device/recovery codes use Android Credential Manager
+and need the matching GymOn API, which returns an app session rather than a browser cookie.
+The server's HTTPS domain must serve the app's Digital Asset Links file at
+`/.well-known/assetlinks.json`; the bundled file matches the official sideload APK signing key.
+If you build with another signing key, update that file and add its
+`android:apk-key-hash:...` value to `ANDROID_APP_ORIGINS`. The server must keep the same `RP_ID`
+as the website. Plain HTTP LAN addresses can use password sign-in if enabled, but are not an
+alternative to HTTPS for website passkeys. Guest mode stays local and does not prompt for account
+contact details. iOS and Android devices without supported passkeys can still *pair* from
+a browser that's already signed in: Settings → Account → **"Pair the mobile app"** first asks you
+to confirm it's you (your passkey, or your password where password sign-in is on), then shows a
+one-time code (valid 5 minutes, and a new one is a tap away once it runs out); enter your server's
+address and that code in the app (same first-launch screen, or Settings → Account →
+**"Connect to my server"** later) to finish. Notes:
 
 - Works offline too: the phone keeps its copy (and the file mirror) while connected, and
   changes made without a network go to the server as soon as it is reachable again.
@@ -60,6 +71,11 @@ or Settings → Account → **"Connect to my server"** later) to finish. Notes:
   that gets nowhere on a home address, pairing tells you to add `http://`. The app also reminds
   you that http is not encrypted, so keep it to your own network. Your browser still needs a
   password to sign in there and make the code: passkeys only work over https (or `localhost`).
+- The address box fills itself where the app knows a server. It remembers the last address typed
+  on this phone, even after a wrong code or a Disconnect, so a second try is an edit. A build made
+  for one server can start with it: set `VITE_DEFAULT_SERVER=https://gym.example.com` before
+  `npm run build:mobile`. On a phone that never had either the box stays empty, since there is no
+  correct address to invent.
 - Pairing says your server "refused the app's request (CORS)", or that "a login page or proxy
   rule replied instead of GymOn", or fails with "Failed to fetch" on an older version, while
   the browser works? Something in front of GymOn is answering the app instead: a reverse proxy

@@ -1,10 +1,12 @@
+import { useState } from 'react'
 import { t } from '../lib/i18n.js'
 import { seasonNow, useSeasonDay } from '../lib/season-clock.js'
 import { logoColorsMode, resolveGymonLogo, shownGymonLogos } from '../lib/gymon-logos.js'
 import { Button, Segmented } from './ui.jsx'
 
-export default function GymonLogoPicker({ S, update, compact = false, onOpenAll = null }) {
+export default function GymonLogoPicker({ S = {}, update, compact = false, onOpenAll = null }) {
   useSeasonDay()
+  const [expanded, setExpanded] = useState(false)
   const now = seasonNow()
   const active = resolveGymonLogo(S, now)
   const manual = S?.seasonal?.logoTheme || 'auto'
@@ -12,18 +14,18 @@ export default function GymonLogoPicker({ S, update, compact = false, onOpenAll 
   const colorMode = logoColorsMode(S)
   const logos = shownGymonLogos(now)
 
-  const pick = id => update(s => {
+  const pick = id => update?.(s => {
     s.seasonal = { ...(s.seasonal || {}), logoTheme: id }
   })
 
-  const setColorMode = v => update(s => {
+  const setColorMode = v => update?.(s => {
     const next = { ...(s.seasonal || {}) }
     if (v === 'auto') delete next.logoColors
     else next.logoColors = v
     s.seasonal = next
   })
 
-  if (compact) {
+  if (compact && !expanded) {
     return (
       <div className="card" style={{ marginTop: 12 }}>
         <div className="gymon-logo-head">
@@ -36,8 +38,10 @@ export default function GymonLogoPicker({ S, update, compact = false, onOpenAll 
               </div>
             </div>
           </div>
-          {onOpenAll && (
+          {onOpenAll ? (
             <Button size="sm" onClick={onOpenAll}>{t('Seasonal themes')}</Button>
+          ) : (
+            <Button size="sm" onClick={() => setExpanded(true)}>{t('Customize')}</Button>
           )}
         </div>
       </div>
@@ -60,6 +64,9 @@ export default function GymonLogoPicker({ S, update, compact = false, onOpenAll 
           <Button size="sm" variant={isAuto ? 'primary' : undefined} onClick={() => pick('auto')}>
             {t('Auto')}
           </Button>
+          {compact && (
+            <Button size="sm" onClick={() => setExpanded(false)}>{t('Done')}</Button>
+          )}
         </div>
       </div>
 

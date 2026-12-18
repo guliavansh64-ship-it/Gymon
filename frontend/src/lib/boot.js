@@ -35,6 +35,7 @@ export function hideBoot(e) {
 export function handOverFromLaunchScreen() {
   try {
     if (!window.Capacitor?.isNativePlatform?.()) return
-    registerPlugin('SplashScreen').hide({ fadeOutDuration: 180 }).catch(() => {})
+    try { Promise.resolve(registerPlugin('GymonSplash')?.hide?.({ fadeOutDuration: 180 })).catch(() => {}) } catch {}
+    try { Promise.resolve(registerPlugin('SplashScreen')?.hide?.({ fadeOutDuration: 180 })).catch(() => {}) } catch {}
   } catch { /* no plugin in this build: the launch screen goes on its own */ }
 }

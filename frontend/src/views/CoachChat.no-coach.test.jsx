@@ -80,13 +80,14 @@ describe('the chat opened on a server without a Coach', () => {
     expect(mocks.nav).toHaveBeenCalledWith('/home', { replace: true })
   })
 
-  it('a guest asks nothing either (it would be a 401)', async () => {
+  it('a guest uses the local built-in Coach with zero /api/coach/* calls', async () => {
     mocks.user = null
     mocks.config = { allow_guest: true, signed_in: false }
     mocks.status = () => { throw Object.assign(new Error('not signed in'), { status: 401, data: { error: 'not signed in' } }) }
     await mount()
     expect(asked()).toEqual([])
-    expect(mocks.nav).toHaveBeenCalledWith('/home', { replace: true })
+    expect(mocks.nav).not.toHaveBeenCalledWith('/home', { replace: true })
+    expect(document.querySelector('.composer')).toBeTruthy()
   })
 
   it('a config that was made for nobody is asked again first, and still no status request', async () => {

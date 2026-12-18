@@ -36,4 +36,19 @@ public class AppIconsTest {
         on[AppIcons.ALIASES.length - 1] = true;
         assertEquals("christmas", AppIcons.current(on));
     }
+
+    @Test
+    public void seasonalLogosResolveToGymonAliases() {
+        assertEquals(AppIcons.SEASONAL_IDS.length, AppIcons.SEASONAL_ALIASES.length);
+        assertEquals("IconDefault", AppIcons.effectiveAliasFor("default"));
+        assertEquals("IconGymonChristmas", AppIcons.effectiveAliasFor("christmas"));
+        assertEquals("IconGymonDiwali", AppIcons.effectiveAliasFor("diwali"));
+        assertEquals("IconGymonValentinesDay", AppIcons.effectiveAliasFor("valentines-day"));
+        assertEquals("IconSky", AppIcons.effectiveAliasFor("sky"));
+        assertEquals("default", AppIcons.currentAll(new boolean[AppIcons.ALL_ALIASES.length]));
+
+        boolean[] seasonal = new boolean[AppIcons.ALL_ALIASES.length];
+        seasonal[1] = true; // IconGymonChristmas
+        assertEquals("christmas", AppIcons.currentAll(seasonal));
+    }
 }

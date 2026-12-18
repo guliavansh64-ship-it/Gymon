@@ -20,8 +20,9 @@ const FILE = 'opengym-coach-consent.json'
 // The name a person knows the company by. A compatible endpoint is whatever it was pointed at,
 // so it is named by its host; the runtime providers on a server talk to the same companies.
 export const PROVIDER_NAMES = { anthropic: 'Anthropic', openai: 'OpenAI', gemini: 'Google Gemini', minimax: 'MiniMax', openrouter: 'OpenRouter', claude: 'Anthropic', codex: 'OpenAI' }
-// Server providers that send nothing anywhere: the test fixture answers from a file.
-const NOWHERE = new Set(['fixture', 'demo'])
+// Server providers that send nothing anywhere: the test fixture answers from a file,
+// and the built-in Coach runs locally with no external third party.
+const NOWHERE = new Set(['fixture', 'demo', 'builtin'])
 
 /**
  * Whether a host is the user's own machine or network rather than somebody's service: loopback,

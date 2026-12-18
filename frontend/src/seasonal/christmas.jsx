@@ -1083,7 +1083,7 @@ function PresentDoor({ present, did }) {
   }, [present])
   if (present === 'icon') return <>
     <div className="xm-gift" data-present="icon">
-      <img src="app-icons/christmas.png" alt="" width="46" height="46" className="xm-gift-img" draggable="false" />
+      <img src="gymon-logos/christmas.png" alt="" width="46" height="46" className="xm-gift-img" draggable="false" />
       <div className="xm-gift-t">
         <div className="ttl">{t('Your present: the Christmas 2026 icon')}</div>
         <div className="muted small">{t('Only for whoever opened this door in December 2026. It is yours to keep, all year and every year after.')}</div>

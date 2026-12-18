@@ -56,6 +56,8 @@ const detail = extra => ({
 async function openMallory() {
   const page = render(<Admin />)
   await settle()
+  act(() => page.querySelector('[data-nav-item="users"]').click())
+  await settle()
   act(() => [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory')).click())
   const sheet = render(mocks.sheets.at(-1).render(() => {}))
   await settle()
@@ -121,6 +123,8 @@ describe('Admin → sign-in e-mail', () => {
     mocks.answers['/api/admin/users'] = { users: [{ id: 'u1', name: 'Mallory', workouts: 0, lastSync: null, disabled: false, password: true, email: 'mallory@example.com' }], invite_only: false, password_login: true }
     mocks.answers['/api/admin/user'] = detail({ password: true, email: 'mallory@example.com', resetUntil: null })
     const page = render(<Admin />)
+    await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     await settle()
     expect([...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory')).textContent).toContain('mallory@example.com')
     const sheet = await openMallory()

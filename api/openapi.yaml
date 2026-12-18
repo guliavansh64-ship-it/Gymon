@@ -338,7 +338,7 @@ paths:
                       enabled: { type: boolean, const: true }
                       provider:
                         type: string
-                        description: Provider id, e.g. `anthropic`, `compatible`, `fixture`.
+                        description: Provider id, e.g. `builtin`, `anthropic`, `compatible`, `fixture`.
                       providerLabel: { type: string, description: Human-readable provider name. }
                       authMode:
                         type: string
@@ -381,6 +381,16 @@ paths:
                     properties:
                       providers: { type: array, items: { type: string }, example: [webhook] }
                       lan: { type: boolean, const: true }
+                  site:
+                    type: object
+                    description: >-
+                      Present when admin-managed site, brand, auth, localization or system overrides
+                      differ from built-in defaults (`GET /api/admin/settings`).
+                    properties:
+                      auth: { type: object, additionalProperties: true }
+                      brand: { type: object, additionalProperties: true }
+                      localization: { type: object, additionalProperties: true }
+                      system: { type: object, additionalProperties: true }
               examples:
                 anonymous: { value: { invite_only: true, allow_guest: false } }
                 signedInNoCoach: { value: { invite_only: true, allow_guest: false, coach: null } }
@@ -430,6 +440,8 @@ paths:
         `navigator.credentials.create()` (or `@simplewebauthn/browser`'s
         `startRegistration`) and sends the result to `/api/register/verify` together
         with the `cid`. Challenges are one-shot and expire after 5 minutes.
+        Cookie-free Android requests with `X-GymOn-Session: bearer` receive `mobileSession: true`
+        when the server supports issuing a mobile session at verification.
 
         No session required.
       security: []
@@ -471,11 +483,13 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "name required" }
         '403':
-          description: Instance is invite-only and the code is missing, used, or revoked.
+          description: Registration is disabled (`registration-disabled`), or instance is invite-only and the code is missing, used, or revoked.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-              example: { error: "a valid invite code is required", code: "invite" }
+              examples:
+                invite: { value: { error: "a valid invite code is required", code: "invite" } }
+                disabled: { value: { error: "new account registration is disabled", code: "registration-disabled" } }
 
   /api/register/verify:
     post:
@@ -485,7 +499,8 @@ paths:
       description: |
         Verifies the authenticator's attestation response against the stored
         challenge (`verifyRegistrationResponse`), creates the user + credential, and
-        signs the caller in (sets the session cookie). On an invite-only instance the
+        signs the caller in. A cookie-free Android request with `X-GymOn-Session: bearer`
+        receives `{ token, user }` instead of a session cookie. On an invite-only instance the
         invite is re-checked and burned here.
       security: []
       requestBody:
@@ -503,7 +518,7 @@ paths:
                   $ref: '#/components/schemas/WebAuthnRegistrationCredential'
       responses:
         '200':
-          description: Registered and signed in. The session cookie is set.
+          description: Registered and signed in. The server sets a browser cookie or returns a mobile bearer token.
           headers:
             Set-Cookie:
               description: >-
@@ -547,6 +562,7 @@ paths:
         (`generateAuthenticationOptions` with an empty `allowCredentials`; discoverable
         credentials / resident keys are required at registration, so the browser offers
         the user their passkeys itself) plus a one-shot challenge id `cid`.
+        Cookie-free Android requests with `X-GymOn-Session: bearer` receive `mobileSession: true`.
         Takes no request body.
       security: []
       responses:
@@ -568,7 +584,8 @@ paths:
       summary: 'Finish passkey login (WebAuthn ceremony, step 2)'
       description: |
         Verifies the assertion (`verifyAuthenticationResponse`), updates the signature
-        counter, and signs the caller in (sets the session cookie).
+        counter, and signs the caller in. A cookie-free Android request with
+        `X-GymOn-Session: bearer` receives `{ token, user }` instead of a session cookie.
       security: []
       requestBody:
         required: true
@@ -1498,6 +1515,70 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503': { $ref: '#/components/responses/Busy' }
 
+  /api/mobile/login/password:
+    post:
+      tags: [password]
+      operationId: mobileLoginPassword
+      summary: Sign in from the mobile app with a profile name or e-mail and a password
+      description: |
+        Mobile equivalent of `POST /api/login/password` for the Capacitor WebView.
+        Uses the exact same credential resolution, scrypt verification, throttling,
+        disabled-account and `OIDC_ONLY` checks, and audit logging.
+        CSRF-exempt (like `POST /api/pair/redeem` and `POST /api/oidc/app/redeem`):
+        returns `{ token, user }` in the response body and **never** sets a `Set-Cookie`
+        header. Absent (404) when `PASSWORD_LOGIN` is off.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              description: One of `identifier`, `name` or `email`, and the password.
+              properties:
+                identifier: { type: string, description: A profile name or an e-mail address. }
+                name: { type: string, description: 'The original field: a profile name, or an e-mail address.' }
+                email: { type: string, description: An e-mail address only. }
+                password: { type: string, maxLength: 256 }
+            examples:
+              byName: { value: { identifier: "Ada", password: "correct horse battery staple" } }
+              byEmail: { value: { identifier: "ada@example.com", password: "correct horse battery staple" } }
+      responses:
+        '200':
+          description: Signed in. Returns a Bearer session token (never sets a cookie).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                    description: Signed session token, valid for SESSION_DAYS.
+                  user: { $ref: '#/components/schemas/SessionUser' }
+        '400':
+          description: Name or password missing (`missing`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "name and password required", code: "missing" }
+        '401':
+          description: Wrong name or password (`bad-credentials`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "wrong name or password", code: "bad-credentials" }
+        '403':
+          description: Account disabled (`disabled`) or instance enforces OIDC-only login (`oidc-only`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                disabled: { value: { error: "this account has been disabled", code: "disabled" } }
+                oidcOnly: { value: { error: "sign in with SSO instead", code: "oidc-only" } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Busy' }
+
   /api/register/password:
     post:
       tags: [password]
@@ -1554,15 +1635,82 @@ paths:
                 policy: { value: { error: "this password is too easy to guess", code: "too-common" } }
                 email: { value: { error: "that is not an e-mail address", code: "email-invalid" } }
         '403':
-          description: Invite-only and the code is missing, used or revoked.
+          description: Registration is disabled (`registration-disabled`), or invite-only and the code is missing, used or revoked.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-              example: { error: "a valid invite code is required", code: "invite" }
+              examples:
+                invite: { value: { error: "a valid invite code is required", code: "invite" } }
+                disabled: { value: { error: "new account registration is disabled", code: "registration-disabled" } }
         '409':
           description: >-
             `name-taken` (see NameTaken) or `email-taken`: the e-mail is in use by another
             profile.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "another profile already uses this e-mail address", code: "email-taken" }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Busy' }
+
+  /api/mobile/register/password:
+    post:
+      tags: [password]
+      operationId: mobileRegisterPassword
+      summary: Create a profile from the mobile app with a name and password
+      description: |
+        Mobile equivalent of `POST /api/register/password` for the Capacitor WebView.
+        Applies the exact same password policy, invite-only checks, name uniqueness,
+        optional sign-in e-mail rules, rate limits, `OIDC_ONLY` restriction, and audit
+        logging. CSRF-exempt: returns `{ token, user }` in the response body and **never**
+        sets a `Set-Cookie` header. Absent (404) when `PASSWORD_LOGIN` is off.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, password]
+              properties:
+                name: { type: string, maxLength: 40 }
+                password: { type: string, minLength: 10, maxLength: 256 }
+                code: { type: string, description: Invite code (INVITE_ONLY only). }
+                email: { type: string, maxLength: 254, description: Optional sign-in e-mail. }
+            example: { name: "Ada", password: "correct horse battery staple", code: "3F9C21A07B54D688" }
+      responses:
+        '200':
+          description: Registered and signed in. Returns a Bearer session token (never sets a cookie).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                    description: Signed session token, valid for SESSION_DAYS.
+                  user: { $ref: '#/components/schemas/SessionUser' }
+        '400':
+          description: >-
+            The password breaks the policy with `too-short`, `too-long`, or `too-common`;
+            a field is `missing`; or `email-invalid`: the `email` given is not an e-mail address.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                policy: { value: { error: "this password is too easy to guess", code: "too-common" } }
+                email: { value: { error: "that is not an e-mail address", code: "email-invalid" } }
+        '403':
+          description: Registration is disabled (`registration-disabled`), invite-only (`invite`) or instance enforces OIDC-only signup (`oidc-only`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invite: { value: { error: "a valid invite code is required", code: "invite" } }
+                oidcOnly: { value: { error: "sign in with SSO instead", code: "oidc-only" } }
+                disabled: { value: { error: "new account registration is disabled", code: "registration-disabled" } }
+        '409':
+          description: '`name-taken` or `email-taken`.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1582,7 +1730,8 @@ paths:
         other session of the account ends. Wrong codes count against the caller's address
         only (see *Throttling*), never against the name, so they cannot keep a real code
         from working. The profile is named by its name or its sign-in e-mail, in
-        `identifier`, `name` or `email` as at sign-in. **Not** CSRF-exempt.
+        `identifier`, `name` or `email` as at sign-in. Browser requests are not CSRF-exempt.
+        Cookie-free Android requests with `X-GymOn-Session: bearer` receive `{ token, user }`.
       security: []
       requestBody:
         required: true
@@ -2184,7 +2333,8 @@ paths:
         Returns creation options for the profile the code belongs to, and that profile's
         id and name. Does not use the code up, so a dismissed passkey prompt can be tried again.
         Wrong codes count toward a per-address pause of link redemption (see
-        *Throttling*). **Not** CSRF-exempt.
+        *Throttling*). Browser requests are not CSRF-exempt. Cookie-free Android requests
+        with `X-GymOn-Session: bearer` receive `mobileSession: true`.
       security: []
       requestBody:
         required: true
@@ -2221,11 +2371,12 @@ paths:
       description: |
         Verifies the attestation against the challenge from step 1 (which must have been
         made for this very code), stores the passkey on the code's profile, burns the code
-        and sets the session cookie; the passkey just made is what signs the device in.
+        and signs the device in. A cookie-free Android request with `X-GymOn-Session: bearer`
+        receives `{ token, user }` instead of a session cookie.
         Of two requests racing with one code, one wins. Audited as `auth.link.ok` (a recovery
         code as `auth.recovery.ok`), and every refusal as `auth.link.fail`. A recovery code
         also works on a profile at the passkey limit: the passkey used longest ago is removed
-        to make room. **Not** CSRF-exempt.
+        to make room. Browser requests are not CSRF-exempt.
       security: []
       requestBody:
         required: true
@@ -3776,8 +3927,10 @@ paths:
   /api/admin/me:
     get:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: adminMe
       summary: 'Admin: current standalone admin session'
+      description: Returns the signed-in admin profile including `role`, `permissions`, `owner` and `sid`.
       responses:
         '200':
           description: Current admin account.
@@ -3795,23 +3948,104 @@ paths:
       description: >-
         Aggregate-only reporting built from current server data: profile counts and creation dates,
         last-known syncs, dated workout-history records, verified-contact counts, subscription
-        status counts, retained notification outcomes and storage writability. No names, contact
-        values, workout titles, exercise IDs or other user-level drill-down values are returned.
-        A workout record is counted only when it has a valid date; abandoned live sessions are
-        not counted as completed workouts. Ninety-day data is grouped by week. Revenue is null and
-        payment-failure analytics are unavailable until a GymOn gateway and server-side verification
-        flow exist. Calls are rate-limited per standalone admin account.
+        status counts and activation series, retained notification outcomes, revenue/payment metrics
+        when recorded or gateway-configured, retention/conversion metrics and storage writability.
+        No names, contact values, workout titles, exercise IDs or other user-level drill-down values
+        are returned. A workout record is counted only when it has a valid date; abandoned live
+        sessions are not counted as completed workouts. Windows up to 31 days use daily buckets,
+        up to 200 days weekly buckets, and longer windows monthly buckets. Calls require
+        `analytics.read` permission and are rate-limited per standalone admin account.
       parameters:
         - name: days
           in: query
-          schema: { type: integer, enum: [7, 30, 90], default: 30 }
-          description: Reporting window ending today (UTC); 90-day series use weekly buckets.
+          schema: { type: integer, enum: [1, 7, 30, 90, 180, 365], default: 30 }
+          description: Reporting window ending today (UTC). Ignored when from and to are both set.
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+          description: First calendar day (UTC) of a custom window; requires to.
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+          description: Last calendar day (UTC) of a custom window; requires from and may not span more than 366 days.
       responses:
         '200':
           description: Aggregate report with explicit capability and data-availability flags.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AdminAnalytics' }
+        '400':
+          description: Unsupported reporting range.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/admin/analytics/export:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminAnalyticsExport
+      summary: 'Admin: export aggregate analytics as CSV'
+      description: >-
+        Exports the same aggregate-only analytics report as `GET /api/admin/analytics` in CSV
+        format with formula-injection neutralization. Audited (`admin.analytics.export`).
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, enum: [1, 7, 30, 90, 180, 365], default: 30 }
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Aggregate analytics CSV attachment.
+          content:
+            text/csv:
+              schema: { type: string }
+        '400':
+          description: Unsupported reporting range.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/admin/overview:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminOverview
+      summary: 'Admin: dashboard overview with short action lists'
+      description: >-
+        The aggregate analytics report plus the short lists the dashboard renders: the newest
+        profiles, access expiring in the next 30 days, the last ten audit events and the recorded
+        payment rows. Requires `overview.read` permission.
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, enum: [1, 7, 30, 90, 180, 365], default: 30 }
+          description: Reporting window ending today (UTC). Ignored when from and to are both set.
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Analytics fields plus `overview` with recentUsers, expiring, activity, payments, revenue and totals.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
         '400':
           description: Unsupported reporting range.
           content:
@@ -3865,6 +4099,10 @@ paths:
         /api/data drops those entries now, but a state file written before it did still
         has them and this route has to answer for it. A workout's `media` (its photos and
         videos) is left out: they are the owner's own.
+        The sheet also reports `contacts` with `emailVerified`/`phoneVerified` flags,
+        `auth` as counts only (passkeys, password on/off, push devices, scoped tokens) and
+        `adminNotes`, the operator notes written through `/api/admin/user/note`. No
+        password, passkey, OTP or token value is ever returned.
       parameters:
         - name: id
           in: query
@@ -3885,6 +4123,54 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "no such user" }
+
+  /api/admin/user/update:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminUserUpdate
+      summary: 'Admin: update permitted profile metadata'
+      description: >-
+        Updates `name`, `displayName`, `tags` (`adminTags`), and sanitized `adminMeta` (`metadata`)
+        for a non-admin user profile. Sensitive internal fields (password, passkeys, tokens, admin,
+        sv, oidc, contacts) are stripped from metadata. Requires `users.write`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+                name: { type: string, maxLength: 40 }
+                displayName: { oneOf: [{ type: string, maxLength: 60 }, { type: 'null' }] }
+                tags: { oneOf: [{ type: array, maxItems: 10, items: { type: string, maxLength: 32 } }, { type: 'null' }] }
+                adminMeta: { oneOf: [{ type: object, additionalProperties: true }, { type: 'null' }] }
+                metadata: { oneOf: [{ type: object, additionalProperties: true }, { type: 'null' }] }
+      responses:
+        '200':
+          description: Updated profile fields.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, user: { type: object } } }
+        '400':
+          description: Invalid payload, empty name, or target is a user-app admin record (`invalid-target`, `invalid-update`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No user with that id (`missing-user`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Another password-holding profile already uses that name (`name-taken`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/admin/user/disable:
     post:
@@ -3922,6 +4208,128 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "cannot disable an admin" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No user with that id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "no such user" }
+
+  /api/admin/user/note:
+    post:
+      tags: [admin]
+      operationId: adminUserNote
+      summary: 'Admin: add an internal note to a profile'
+      description: >-
+        Stores a private operator note on the profile (maximum 50 notes, 1000 characters each).
+        Notes appear only in the admin drill-down and the audit log; they are never sent to the
+        member and are not part of their profile document. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, note]
+              properties:
+                id: { type: string }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Note saved; `notes` is the full retained list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  note: { type: object, additionalProperties: true }
+                  notes: { type: array, items: { type: object, additionalProperties: true } }
+        '400':
+          description: Empty note.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "write a note first" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No user with that id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "no such user" }
+        '409':
+          description: The profile already holds the maximum number of notes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "this profile already has 50 notes; delete one first" }
+
+  /api/admin/user/note/delete:
+    post:
+      tags: [admin]
+      operationId: adminUserNoteDelete
+      summary: 'Admin: delete one internal note'
+      description: Removes one note from a profile by its id and records the deletion in the audit log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, noteId]
+              properties:
+                id: { type: string }
+                noteId: { type: string }
+      responses:
+        '200':
+          description: Note removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  notes: { type: array, items: { type: object, additionalProperties: true } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No such profile or note.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/user/logout-all:
+    post:
+      tags: [admin]
+      operationId: adminUserLogoutAll
+      summary: 'Admin: end every session and token for a profile'
+      description: >-
+        Bumps the profile's session version, which invalidates every issued cookie and bearer
+        session at once, removes unused pairing codes and device links, revokes scoped API tokens,
+        forgets the OIDC link and removes push subscriptions. Passkeys and the password are kept,
+        so the member can sign straight back in. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: Sessions ended.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  id: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
@@ -4209,14 +4617,14 @@ paths:
   /api/admin/audit:
     get:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: adminAudit
       summary: 'Admin: read the activity log'
       description: |
         The audit log (sign-ins, failed attempts, admin actions), newest first, paged
         by event id (`before` cursor; offset paging would repeat rows as new events
         land). Retention (`AUDIT_MAX` events / `AUDIT_DAYS` days) is applied on read
-        as well as on the hourly compaction. When `AUDIT_LOG` is off the route still
-        answers, with `enabled: false` and whatever was logged before.
+        as well as on the hourly compaction. Requires `security.read` permission.
       parameters:
         - name: limit
           in: query
@@ -4270,11 +4678,14 @@ paths:
   /api/admin/audit/clear:
     post:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: adminAuditClear
       summary: 'Owner: clear the activity log'
       description: >-
-        Owner only, so no other admin can erase a trace of what they did. Deletes the log file. The clear is itself the first event of the fresh log,
-        and event ids are never reset, so a wipe always leaves a visible id gap.
+        Super Admin / owner only (`security.manage` plus `super_admin` or `owner`), so no other
+        admin can erase a trace of what they did. Deletes the log file. The clear is itself the
+        first event of the fresh log, and event ids are never reset, so a wipe always leaves a
+        visible id gap.
       responses:
         '200':
           description: Cleared.
@@ -4283,6 +4694,1044 @@ paths:
               schema: { $ref: '#/components/schemas/Ok' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ---------------------------------------------------------------- Wave 2A Admin Portal
+
+  /api/admin/auth/overview:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminAuthOverview
+      summary: 'Admin: authentication policy and methods overview'
+      description: >-
+        Returns effective auth policy, environment locks, passkey/password/OIDC/invite/token
+        statistics, standalone admin methods, and recent `auth.*` audit events. Requires `auth.read`.
+      responses:
+        '200':
+          description: Auth policy and active authentication inventory.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/auth/policy:
+    put:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminAuthPolicyUpdate
+      summary: 'Admin: update authentication policy settings'
+      description: >-
+        Updates runtime authentication settings (`auth` and/or `system.registrationEnabled`).
+        Requires `auth.manage` permission. Audited (`admin.auth.policy`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                auth: { type: object, additionalProperties: true }
+                system: { type: object, additionalProperties: true }
+                passwordLoginEnabled: { oneOf: [{ type: boolean }, { type: 'null' }] }
+                guestAccessEnabled: { oneOf: [{ type: boolean }, { type: 'null' }] }
+                inviteOnly: { oneOf: [{ type: boolean }, { type: 'null' }] }
+                mobilePairingEnabled: { type: boolean }
+                googleSignInEnabled: { type: boolean }
+                minPasswordLength: { type: integer, minimum: 8, maximum: 128 }
+                sessionDays: { type: integer, minimum: 1, maximum: 365 }
+                maxPasskeys: { type: integer, minimum: 1, maximum: 32 }
+                registrationEnabled: { type: boolean }
+      responses:
+        '200':
+          description: Policy saved and effective summary returned.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, auth: { type: object }, system: { type: object }, effective: { type: object } } }
+        '400':
+          description: Invalid policy patch or setting value.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/auth/revoke-sessions:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminAuthRevokeSessions
+      summary: 'Admin: revoke user sessions globally or per user'
+      description: >-
+        Revokes sessions, pairings, device links, OIDC links and scoped tokens for a single user
+        (`sessions.revoke` permission) or for all users (`all: true`, requires `auth.manage`). Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                userId: { type: string }
+                id: { type: string }
+                all: { type: boolean }
+                scope: { type: string, enum: [all] }
+      responses:
+        '200':
+          description: Sessions revoked.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, scope: { type: string, enum: [user, all] }, userId: { type: string }, revokedUsers: { type: integer } } }
+        '400':
+          description: Missing target (`invalid-request`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No user with that id (`missing-user`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/contacts:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListContacts
+      summary: 'Admin: contact verification summary'
+      description: >-
+        Lists user contact verification statuses and aggregate counts with optional filter and
+        search query. Requires `contacts.read`.
+      parameters:
+        - name: filter
+          in: query
+          schema: { type: string, enum: [email-verified, email-unverified, email-missing, phone-verified, phone-unverified, phone-missing, verified, both-verified, unverified] }
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Counts and matching user contact summaries.
+          content:
+            application/json:
+              schema: { type: object, properties: { counts: { type: object }, users: { type: array, items: { type: object } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/contacts/verify-exception:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminVerifyContactException
+      summary: 'Admin: grant an audited contact verification exception'
+      description: >-
+        Marks an already-saved user email or phone contact as verified via an admin exception.
+        Requires `reason` of at least 5 characters and `contacts.verify_exception` permission. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, channel, reason]
+              properties:
+                userId: { type: string }
+                id: { type: string }
+                channel: { type: string, enum: [email, phone] }
+                reason: { type: string, minLength: 5, maxLength: 240 }
+      responses:
+        '200':
+          description: Exception recorded and contact view returned.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Invalid channel, missing/short reason (`invalid-reason`), or no saved contact (`missing-contact`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: User not found (`missing-user`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Contact is already linked to another account (`contact-taken`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/catalogue/content:
+    get:
+      tags: [meta]
+      operationId: getPublicCatalogueContent
+      summary: Public catalogue CMS content
+      description: >-
+        Public read-only snapshot of enabled categories, custom exercises, bundled exercise overrides,
+        disabled bundled exercise ids, workouts, programs, goals and media attribution.
+      security: []
+      responses:
+        '200':
+          description: Public catalogue content payload.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/admin/exercises:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListExercises
+      summary: 'Admin: list and filter exercise catalogue'
+      description: Requires `catalogue.read`. Returns merged bundled and custom `ADM_` exercises plus filter facets.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: muscle
+          in: query
+          schema: { type: string }
+        - name: bodyPart
+          in: query
+          schema: { type: string }
+        - name: target
+          in: query
+          schema: { type: string }
+        - name: equipment
+          in: query
+          schema: { type: string }
+        - name: difficulty
+          in: query
+          schema: { type: string, enum: [beginner, intermediate, advanced] }
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: enabled
+          in: query
+          schema: { type: boolean }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: includeVariants
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Paginated exercises and available filter values.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminCreateExercise
+      summary: 'Admin: create a custom catalogue exercise'
+      description: Creates a new custom exercise with an `ADM_` prefix id. Requires `catalogue.manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, bodyPart, target]
+              properties:
+                name: { type: string, maxLength: 160 }
+                bodyPart: { type: string, maxLength: 60 }
+                target: { type: string, maxLength: 60 }
+                secondaryMuscles: { type: array, items: { type: string } }
+                equipment: { type: string, maxLength: 60 }
+                category: { type: string, maxLength: 60 }
+                difficulty: { type: string, enum: [beginner, intermediate, advanced] }
+                description: { type: string, maxLength: 2000 }
+                instructions: { type: array, items: { type: string } }
+                mediaStillUrl: { type: string }
+                mediaVideoUrl: { type: string }
+                enabled: { type: boolean }
+                translations: { type: object, additionalProperties: true }
+      responses:
+        '201':
+          description: Created custom exercise.
+          content:
+            application/json:
+              schema: { type: object, properties: { exercise: { type: object } } }
+        '400':
+          description: Invalid or incomplete exercise fields.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/exercises/{id}:
+    put:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminUpdateExercise
+      summary: 'Admin: update custom exercise or override bundled exercise'
+      description: Updates a custom `ADM_` exercise or stores a non-destructive override for a bundled exercise. Requires `catalogue.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Updated exercise.
+          content:
+            application/json:
+              schema: { type: object, properties: { exercise: { type: object } } }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Exercise not found (`exercise-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/exercises/{id}/toggle:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminToggleExercise
+      summary: 'Admin: enable or disable an exercise'
+      description: Sets `enabled` or flips the current state when `enabled` is omitted. Requires `catalogue.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Updated exercise state.
+          content:
+            application/json:
+              schema: { type: object, properties: { exercise: { type: object } } }
+        '400':
+          description: Invalid `enabled` value.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Exercise not found (`exercise-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/catalogue/categories:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListCatalogueCategories
+      summary: 'Admin: list exercise categories and filters'
+      description: Requires `catalogue.read`.
+      responses:
+        '200':
+          description: Categories and filter metadata.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminSaveCatalogueCategory
+      summary: 'Admin: create or update an exercise category'
+      description: Requires `catalogue.manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string }
+                name: { type: string, maxLength: 80 }
+                description: { type: string, maxLength: 400 }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Saved category.
+          content:
+            application/json:
+              schema: { type: object, properties: { category: { type: object } } }
+        '400':
+          description: Invalid category payload (`invalid-category`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/workouts:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListWorkouts
+      summary: 'Admin: list curated workouts'
+      description: Requires `catalogue.read`.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: goal
+          in: query
+          schema: { type: string }
+        - name: difficulty
+          in: query
+          schema: { type: string, enum: [beginner, intermediate, advanced] }
+        - name: enabled
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Curated workouts, goals and difficulties.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminSaveWorkout
+      summary: 'Admin: create or update a curated workout'
+      description: Requires `catalogue.manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                id: { type: string }
+                title: { type: string, maxLength: 160 }
+                description: { type: string, maxLength: 2000 }
+                goal: { type: string }
+                difficulty: { type: string, enum: [beginner, intermediate, advanced] }
+                durationWeeks: { type: integer, minimum: 1, maximum: 104 }
+                daysPerWeek: { type: integer, minimum: 1, maximum: 7 }
+                targetMuscles: { type: array, items: { type: string } }
+                exercises: { type: array, items: { type: object } }
+                schedule: { type: array, items: { type: object } }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Saved workout.
+          content:
+            application/json:
+              schema: { type: object, properties: { workout: { type: object } } }
+        '400':
+          description: Invalid workout payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/workouts/{id}:
+    delete:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminDeleteWorkout
+      summary: 'Admin: delete a curated workout'
+      description: Deletes a workout and removes references to it from programs. Requires `catalogue.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Workout deleted.
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean, const: true }, id: { type: string } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Workout not found (`workout-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/programs:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListPrograms
+      summary: 'Admin: list curated training programs'
+      description: Requires `catalogue.read`.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: goal
+          in: query
+          schema: { type: string }
+        - name: difficulty
+          in: query
+          schema: { type: string, enum: [beginner, intermediate, advanced] }
+        - name: enabled
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Curated programs, goals and difficulties.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminSaveProgram
+      summary: 'Admin: create or update a curated training program'
+      description: Requires `catalogue.manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                id: { type: string }
+                name: { type: string, maxLength: 160 }
+                goal: { type: string }
+                difficulty: { type: string, enum: [beginner, intermediate, advanced] }
+                weeks: { type: integer, minimum: 1, maximum: 104 }
+                description: { type: string, maxLength: 2000 }
+                workoutIds: { type: array, items: { type: string } }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Saved program.
+          content:
+            application/json:
+              schema: { type: object, properties: { program: { type: object } } }
+        '400':
+          description: Invalid program payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/programs/{id}:
+    delete:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminDeleteProgram
+      summary: 'Admin: delete a curated training program'
+      description: Requires `catalogue.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Program deleted.
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean, const: true }, id: { type: string } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Program not found (`program-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/settings:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminGetSettings
+      summary: 'Admin: read site, brand, localization and system settings'
+      description: Requires `settings.read`.
+      responses:
+        '200':
+          description: Persisted settings and effective runtime summary.
+          content:
+            application/json:
+              schema: { type: object, properties: { settings: { type: object }, effective: { type: object } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminUpdateSettings
+      summary: 'Admin: update site, brand, localization and system settings'
+      description: >-
+        Updates `auth`, `brand`, `localization` and `system` sections atomically. Changes reflect
+        in `GET /api/config` (`site`). Requires `settings.manage`. Audited (`admin.settings.update`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                auth: { type: object, additionalProperties: true }
+                brand: { type: object, additionalProperties: true }
+                localization: { type: object, additionalProperties: true }
+                system: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Settings saved.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, settings: { type: object }, effective: { type: object } } }
+        '400':
+          description: Invalid settings patch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/roles:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListRoles
+      summary: 'Admin: list RBAC roles and permission catalog'
+      description: Requires `roles.read`.
+      responses:
+        '200':
+          description: Configured roles and known permissions.
+          content:
+            application/json:
+              schema: { type: object, properties: { roles: { type: array, items: { type: object } }, permissions: { type: array, items: { type: object } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/roles/{id}:
+    put:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminUpdateRole
+      summary: 'Admin: customize permissions for a mutable role'
+      description: Updates permissions for a role (`super_admin` is immutable). Pass `null` to reset to defaults. Requires `roles.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [permissions]
+              properties:
+                permissions: { oneOf: [{ type: array, items: { type: string } }, { type: 'null' }] }
+      responses:
+        '200':
+          description: Updated role definition.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, role: { type: object } } }
+        '400':
+          description: Unknown role or invalid permissions array.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Immutable role (`immutable-role`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/admins:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListAdmins
+      summary: 'Admin: list standalone admin accounts'
+      description: Requires `roles.read`. Password hashes and credential secrets are never returned.
+      responses:
+        '200':
+          description: Admin accounts and roles.
+          content:
+            application/json:
+              schema: { type: object, properties: { admins: { type: array, items: { type: object } }, roles: { type: array, items: { type: object } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminCreateAdmin
+      summary: 'Admin: create a role-scoped admin account'
+      description: Creates a new standalone admin account in `admin.json`. Requires `roles.manage`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 2, maxLength: 40 }
+                password: { type: string, minLength: 10, maxLength: 256 }
+                role: { type: string, enum: [super_admin, admin, subscription_manager, support_manager, content_manager, finance_manager], default: admin }
+      responses:
+        '201':
+          description: Admin account created.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, admin: { type: object } } }
+        '400':
+          description: Invalid username, role, or password policy violation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Admin username already exists (`username-exists`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/admins/{id}:
+    put:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminUpdateAdmin
+      summary: 'Admin: change role or disable a standalone admin account'
+      description: Prevents self-disable and demoting/disabling the last active `super_admin`. Requires `roles.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [super_admin, admin, subscription_manager, support_manager, content_manager, finance_manager] }
+                disabled: { type: boolean }
+      responses:
+        '200':
+          description: Admin account updated.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, admin: { type: object } } }
+        '400':
+          description: Invalid role or disabled flag.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Admin not found (`not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Self-disable or last active super admin safeguard triggered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminDeleteAdmin
+      summary: 'Admin: delete a standalone admin account'
+      description: Revokes sessions and deletes the admin account, enforcing self-delete and last super admin guards. Requires `roles.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Admin deleted.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean, const: true }, deleted: { type: object } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Admin not found (`not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Cannot delete self or last active super admin.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/security:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminSecurityReport
+      summary: 'Admin: Security Center posture and incident report'
+      description: >-
+        Returns admin logins, failed attempts, active admin sessions, role/security changes,
+        suspicious activity alerts, redacted API error counts, storage health, backup summary,
+        and security config flags. Requires `security.read`.
+      responses:
+        '200':
+          description: Security Center report.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/security/sessions:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListSecuritySessions
+      summary: 'Admin: list standalone admin sessions'
+      description: Requires `security.read`. Returns active (and optionally revoked) admin portal sessions and `currentSid`.
+      parameters:
+        - name: includeRevoked
+          in: query
+          schema: { type: boolean }
+        - name: adminId
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Admin session list.
+          content:
+            application/json:
+              schema: { type: object, properties: { sessions: { type: array, items: { type: object } }, currentSid: { oneOf: [{ type: string }, { type: 'null' }] } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/security/sessions/revoke:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminRevokeSecuritySession
+      summary: 'Admin: revoke a specific admin session or all sessions for an admin'
+      description: Requires `security.manage`. Provide either `sid` or `adminId`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sid: { type: string }
+                adminId: { type: string }
+      responses:
+        '200':
+          description: Session(s) revoked.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Missing `sid` or `adminId` (`missing-session-target`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Session or admin not found (`not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/backups:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListBackups
+      summary: 'Admin: list backups, deletion snapshots and DATA_DIR health'
+      description: Requires `backups.read`.
+      responses:
+        '200':
+          description: Backup inventory and database health report.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/backups/create:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminCreateBackup
+      summary: 'Admin: create a sanitized DATA_DIR backup archive'
+      description: >-
+        Creates a SHA-256 checksummed `gymon-backup` JSON archive under `DATA_DIR/admin-backups`,
+        excluding `secret`, `admin.json`, `coach-auth-*.json` and runtime tokens. Requires `backups.manage`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 300 }
+                includeUserStates: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Backup created.
+          content:
+            application/json:
+              schema: { type: object, properties: { backup: { type: object } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Corrupt store file prevented backup (`corrupt-store-file`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/backups/{id}:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminGetBackup
+      summary: 'Admin: inspect or download a backup archive'
+      description: Requires `backups.read`. Verifies SHA-256 checksum and refuses path traversal (`invalid-backup-id`).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: download
+          in: query
+          schema: { type: string, enum: ['1'] }
+          description: Set to `1` to receive the raw JSON file with a Content-Disposition attachment header.
+      responses:
+        '200':
+          description: Backup archive and checksum verification status.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Invalid backup id or corrupt backup file.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Backup file not found (`backup-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminDeleteBackup
+      summary: 'Admin: delete a backup archive'
+      description: Requires `backups.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Backup deleted.
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean, const: true }, id: { type: string } } }
+        '400':
+          description: Invalid backup id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Backup file not found (`backup-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/backups/restore:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminRestoreBackup
+      summary: 'Admin: verify and restore a backup archive'
+      description: >-
+        Requires `backups.manage` and `confirmPhrase === 'RESTORE BACKUP'`. Verifies archive
+        schema and SHA-256 checksum, writes an automatic `pre-restore-*.json` safety snapshot,
+        restores allowed store files atomically, and reloads in-memory server state. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmPhrase]
+              properties:
+                backupId: { type: string }
+                payload: { type: object, additionalProperties: true }
+                confirmPhrase: { type: string, const: RESTORE BACKUP }
+      responses:
+        '200':
+          description: Restore completed and in-memory state reloaded.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Missing confirmation phrase (`confirmation-required`), missing source, disallowed file, or checksum mismatch (`checksum-mismatch`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Backup file not found (`backup-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   # ---------------------------------------------------------------- AI Coach
   # The routes live in api/coach/routes.js and are mixed into the same route table as
@@ -4734,18 +6183,20 @@ paths:
   /api/admin/coach:
     get:
       tags: [admin, coach]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: getAdminCoach
       summary: 'Admin: the Coach card'
       description: |
         Everything the admin screen renders in one round trip, including a live check of
         the configured provider: for a runtime provider "is the runtime there", for an
         HTTPS one the model list its stored key can see.
-        A runtime-backed provider is not run when the privilege drop cannot be
-        performed, exactly as a job would not be: `runtime` then reads unavailable, with
-        the same reason a job is refused with.
+        Hidden providers (`openai`, `codex`, `chatgpt`) are excluded from `providers`.
+        Includes `usageStats` (`totalJobs`, `succeeded`, `failed`, `jobsToday`, `averageMs`,
+        `byKind`, `recentErrors`).
 
         Counts and outcomes only: no intake answers, no payloads, no proposals, and never
-        a credential, only whether one is filed and what it is labelled.
+        a credential or raw API key, only whether one is filed and what it is labelled.
+        Requires `coach.read`.
       responses:
         '200':
           description: The card.
@@ -4758,12 +6209,14 @@ paths:
   /api/admin/coach/config:
     post:
       tags: [admin, coach]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: postAdminCoachConfig
       summary: 'Admin: change the Coach settings'
       description: |
         A patch: every field is optional and only what is sent is changed. Model,
         endpoint and credential are all keyed by provider, so switching provider never
-        drops any of them.
+        drops any of them. Hidden providers (`openai`, `codex`, `chatgpt`) are rejected
+        with `400 provider-disabled`. Requires `coach.manage`.
       requestBody:
         required: true
         content:
@@ -4772,7 +6225,7 @@ paths:
               type: object
               properties:
                 enabled: { type: boolean }
-                provider: { type: string, description: "Must be one of the ids GET /api/admin/coach lists." }
+                provider: { type: string, description: "Must be one of the active ids GET /api/admin/coach lists (openai/codex/chatgpt are disabled)." }
                 model:
                   type: string
                   maxLength: 80
@@ -4782,7 +6235,14 @@ paths:
                   description: |
                     Only for a provider with a configurable endpoint; validated before it is stored.
                     Empty means "back to the default", so it is refused for a provider that has none.
+                headers:
+                  oneOf: [{ type: object, additionalProperties: { type: string } }, { type: 'null' }]
+                  description: Extra static routing headers for configurable HTTPS endpoints.
                 community: { type: boolean, description: Offer the cohort comparison on this instance. }
+                web: { type: boolean, description: Allow provider web search for chat questions. }
+                routinesUrl:
+                  oneOf: [{ type: string }, { type: 'null' }]
+                  description: HTTPS routines index URL, `'off'`, or empty string for the default.
                 caps:
                   type: object
                   properties:
@@ -4793,6 +6253,11 @@ paths:
                   minimum: 200
                   maximum: 4000
                   description: How long a chat message, refinement or review note can be. Clamped into the range; not a number keeps the current value.
+                maxOutputTokens:
+                  type: integer
+                  minimum: 1024
+                  maximum: 65536
+                  description: Maximum output tokens per provider response. Clamped into the range.
             example: { enabled: true, provider: compatible, model: qwen3.8-27b, caps: { perProfileDaily: 10, instanceDaily: 0 } }
       responses:
         '200':
@@ -4802,13 +6267,13 @@ paths:
               schema: { $ref: '#/components/schemas/Ok' }
         '400':
           description: |
-            Unknown provider, an endpoint set on a provider that has a fixed one, a base URL that
-            did not validate, or an empty one for a provider with no default endpoint to fall back
-            to (`compatible`).
+            Disabled provider (`provider-disabled`), unknown provider, an endpoint set on a provider
+            that has a fixed one, a base URL that did not validate, or an empty one for a provider
+            with no default endpoint (`compatible`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-              example: { error: "unknown provider" }
+              example: { error: "this provider is disabled by policy", code: "provider-disabled" }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -5044,6 +6509,7 @@ paths:
   /api/admin/coach/connect:
     post:
       tags: [admin, coach]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: postAdminCoachConnect
       summary: 'Admin: file the provider credential'
       description: |
@@ -5053,7 +6519,8 @@ paths:
         for one provider cannot be filed under another and then silently go nowhere.
 
         A key may be filed for a provider that is not the active one, so the chips can be
-        prepared before switching.
+        prepared before switching. Hidden providers (`openai`, `codex`, `chatgpt`) are
+        refused with `400 provider-disabled`. Requires `coach.manage`.
       requestBody:
         required: true
         content:
@@ -5079,7 +6546,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Ok' }
         '400':
-          description: Unknown provider, a credential type that provider does not take, or no token.
+          description: Disabled provider (`provider-disabled`), unknown provider, a credential type that provider does not take, or no token.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6309,6 +7776,45 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ContactView' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [contacts]
+      operationId: saveAccountContacts
+      summary: Save or update self-attested email and phone contacts
+      description: >-
+        Validates and saves email (`normalizeEmail`) and/or phone (E.164 or 7–15 local digits)
+        for the signed-in profile without requiring external paid email or SMS gateways.
+        Enforces cross-account uniqueness (`409 contact-taken`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, maxLength: 254 }
+                phone: { type: string, maxLength: 80 }
+      responses:
+        '200':
+          description: Contacts saved and updated contact view returned.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      ok: { type: boolean, const: true }
+                  - $ref: '#/components/schemas/ContactView'
+        '400':
+          description: Missing contacts (`missing-contacts`), invalid email (`invalid-email`), or invalid phone (`invalid-phone`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: Email or phone is already linked to another account (`contact-taken`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/account/contacts/email/start:
     post:
@@ -6490,6 +7996,65 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/account/notifications:
+    get:
+      tags: [contacts]
+      operationId: getAccountNotifications
+      summary: List in-app notifications for the signed-in user
+      description: Returns the user's in-app inbox rows and current `unreadCount`.
+      parameters:
+        - name: includeRead
+          in: query
+          schema: { type: boolean, default: true }
+        - name: unread
+          in: query
+          schema: { type: string, enum: ['1'] }
+          description: Set to `1` to return only unread notifications.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: In-app notifications and unread count.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications: { type: array, items: { type: object } }
+                  unreadCount: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/account/notifications/read:
+    post:
+      tags: [contacts]
+      operationId: markAccountNotificationsRead
+      summary: Mark in-app notifications as read
+      description: >-
+        Marks specific notification `ids` (or `id`), or all unread rows (`all: true` or omitted), as read.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                all: { type: boolean }
+                id: { type: string }
+                ids: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: Updated read count and remaining `unreadCount`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: { type: integer }
+                  readAt: { oneOf: [{ type: integer }, { type: 'null' }] }
+                  unreadCount: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /api/subscription:
     get:
       tags: [subscriptions]
@@ -6530,6 +8095,7 @@ paths:
                   contactVerified: { type: object }
                   trialEligible: { type: boolean }
                   checkoutEnabled: { type: boolean, const: false }
+                  selfServeEnabled: { type: boolean }
         '403':
           description: Both verified contacts are required before trial activation.
           content:
@@ -6542,15 +8108,118 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/subscription/activate:
+    post:
+      tags: [subscriptions]
+      operationId: activateFreeSubscription
+      summary: Activate or switch to a free self-serve plan
+      description: >-
+        Activates an enabled, visible plan for the signed-in user without requiring a paid
+        payment gateway. Any existing active subscription is superseded.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planId]
+              properties:
+                planId: { type: string, maxLength: 40 }
+      responses:
+        '200':
+          description: Free self-serve subscription record and updated subscription summary.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      subscription: { $ref: '#/components/schemas/SubscriptionRecord' }
+                  - $ref: '#/components/schemas/SubscriptionSummary'
+        '400':
+          description: Selected plan is not enabled/visible (`invalid-plan`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: User does not exist (`missing-user`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/subscription/cancel:
+    post:
+      tags: [subscriptions]
+      operationId: cancelSelfServeSubscription
+      summary: Cancel the active subscription
+      description: >-
+        Cancels the signed-in user's currently active subscription (`status: cancelled`) and
+        returns the updated subscription summary.
+      responses:
+        '200':
+          description: Cancelled subscription record and updated subscription summary.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      ok: { type: boolean, const: true }
+                      subscription: { $ref: '#/components/schemas/SubscriptionRecord' }
+                  - $ref: '#/components/schemas/SubscriptionSummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: No active subscription found (`missing-subscription`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /api/subscription/checkout:
     post:
       tags: [subscriptions]
       operationId: startSubscriptionCheckout
       summary: Start paid subscription checkout
       description: >-
-        Currently disabled. The response is always `payment-gateway-unconfigured`; SendDesk wallet
-        recharge is separate and cannot create a GymOn plan or payment record.
+        Creates a pending payment record when an enabled GymOn payment gateway is configured;
+        returns `503 payment-gateway-unconfigured` when no gateway is configured. For ZETpay, creates
+        a remote UPI order and returns `paymentUrl` and `orderId`. SendDesk wallet recharge is
+        separate and cannot create a GymOn plan or payment record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planId]
+              properties:
+                planId: { type: string, maxLength: 40 }
+                gateway: { type: string, maxLength: 24 }
+                redirectUrl: { type: string, maxLength: 500 }
       responses:
+        '200':
+          description: Pending payment transaction created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  payment: { type: object }
+                  transaction: { type: object }
+                  paymentUrl: { type: string, nullable: true }
+                  orderId: { type: string, nullable: true }
+                  gateway: { type: object }
+        '400':
+          description: Invalid gateway, unavailable plan, or unpriced plan (`plan-not-priced`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: Payment gateway rejected checkout initialization or could not be reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '503':
           description: No GymOn payment gateway has been selected or configured.
           content:
@@ -6559,14 +8228,108 @@ paths:
               example: { error: 'Online checkout is disabled because no GymOn payment gateway has been selected or configured.', code: payment-gateway-unconfigured }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/subscription/checkout/verify:
+    post:
+      tags: [subscriptions]
+      operationId: verifySubscriptionCheckout
+      summary: Verify a pending subscription checkout with the gateway
+      description: >-
+        Queries the configured payment gateway (such as ZETpay order-status) for a pending user
+        payment transaction, verifies amount integrity, and activates the paid subscription once
+        confirmed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paymentId: { type: string, maxLength: 100 }
+                orderId: { type: string, maxLength: 160 }
+      responses:
+        '200':
+          description: Verification status and current subscription summary.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Missing payment/order ID or gateway amount mismatch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Pending payment record not found for user.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: Payment gateway could not be reached or rejected status query.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/subscription/webhook/{provider}:
+    post:
+      tags: [subscriptions]
+      operationId: handleSubscriptionWebhook
+      summary: Payment gateway webhook verification
+      description: >-
+        Verifies HMAC-SHA256 gateway signatures (`Stripe-Signature`, `X-Razorpay-Signature`, or
+        `X-Webhook-Signature`) or server-to-server order status for ZETpay, checks amount/currency
+        integrity, and idempotently activates or fails pending payment transactions.
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [stripe, razorpay, zetpay, manual] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Webhook verified and processed (or ignored/duplicate).
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Unsupported gateway, invalid JSON, or amount/currency mismatch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Invalid webhook signature (`invalid-webhook-signature`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Payment or plan record not found (`payment-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Invalid payment status transition.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Webhook signing secret is not configured (`webhook-secret-missing`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /api/admin/subscriptions:
     get:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: getAdminSubscriptions
       summary: 'Admin: subscription configuration and history'
       description: >-
-        Returns plans, trial settings, up to 2,000 subscription records and up to 500 historical
-        payment records. The gateway is reported as disabled when no verified GymOn gateway is set.
+        Returns plans, trial settings, renewal policy, reconciliation stats, up to 2,000 subscription
+        records and up to 500 payment records. Requires `subscriptions.read`.
       responses:
         '200':
           description: Current admin subscription snapshot.
@@ -6579,11 +8342,12 @@ paths:
   /api/admin/subscriptions/config:
     put:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: updateAdminSubscriptionConfig
-      summary: 'Admin: update trial and plan configuration'
+      summary: 'Admin: update trial, renewal, payment gateway and plan configuration'
       description: >-
-        Plan prices and currencies are retained as metadata but cannot trigger checkout or paid
-        activation. A price requires an explicitly selected three-letter currency code.
+        Updates trial settings, `renewalPolicy`, optional `paymentGateway` (webhook secret is
+        sealed outside `db.json`), and `plans`. Requires `subscriptions.manage`.
       requestBody:
         required: true
         content:
@@ -6593,6 +8357,8 @@ paths:
               properties:
                 trialEnabled: { type: boolean }
                 trialDays: { type: integer, minimum: 1, maximum: 90 }
+                renewalPolicy: { type: string, enum: [manual, auto-free] }
+                paymentGateway: { oneOf: [{ type: object, additionalProperties: true }, { type: 'null' }] }
                 plans:
                   type: array
                   minItems: 1
@@ -6605,12 +8371,47 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AdminSubscriptionConfig' }
         '400':
-          description: Invalid trial or plan setting, duration, ID, price or currency.
+          description: Invalid trial, renewal policy, gateway or plan setting.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/subscriptions/plan:
+    delete:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: deleteAdminSubscriptionPlan
+      summary: 'Admin: delete a subscription plan'
+      description: >-
+        Deletes a plan when it is not the last remaining plan and has no active subscriptions.
+        Accepts `planId`/`id` in query string or request body. Requires `subscriptions.manage`.
+      parameters:
+        - name: planId
+          in: query
+          schema: { type: string }
+        - name: id
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Plan deleted and remaining plans returned.
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean, const: true }, planId: { type: string }, plans: { type: array, items: { $ref: '#/components/schemas/Plan' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Plan not found (`missing-plan`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Cannot delete last plan (`last-plan`) or plan with active subscriptions (`plan-has-active-subscriptions`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/admin/subscriptions/grant:
     post:
@@ -6654,35 +8455,291 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/admin/subscriptions/extend:
+    post:
+      tags: [admin]
+      operationId: extendManualSubscription
+      summary: 'Admin: extend an active subscription'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subscriptionId, days]
+              properties:
+                subscriptionId: { type: string }
+                days: { type: integer, minimum: 1, maximum: 3660 }
+                reason: { type: string, maxLength: 240 }
+      responses:
+        '200': { description: Updated subscription record., content: { application/json: { schema: { type: object } } } }
+        '400': { description: Invalid extension duration., content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: Active subscription not found., content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/subscriptions/cancel:
+    post:
+      tags: [admin]
+      operationId: cancelManualSubscription
+      summary: 'Admin: cancel an active subscription'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subscriptionId]
+              properties:
+                subscriptionId: { type: string }
+                reason: { type: string, maxLength: 240 }
+      responses:
+        '200': { description: Cancelled subscription record., content: { application/json: { schema: { type: object } } } }
+        '404': { description: Active subscription not found., content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /api/admin/subscriptions/payments:
     get:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: getAdminSubscriptionPayments
       summary: 'Admin: list GymOn payment records'
       description: >-
-        GymOn payment records are separate from SendDesk wallet transactions. With no selected
-        GymOn gateway, the list remains empty unless a future verified integration records a payment.
+        Alias of `GET /api/admin/payments`. Returns filtered payment records, multi-currency
+        reconciliation totals, and public gateway status. Requires `payments.read`.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string }
+        - name: to
+          in: query
+          schema: { type: string }
+        - name: method
+          in: query
+          schema: { type: string }
       responses:
         '200':
-          description: Payment history and disabled gateway status.
+          description: Filtered payments, reconciliation totals, and gateway status.
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   payments: { type: array, items: { type: object } }
-                  gateway: { type: object, properties: { enabled: { type: boolean, const: false }, reason: { type: string } } }
+                  reconciliation: { type: object }
+                  gateway: { type: object }
+                  paymentGateway: { type: object }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/payments:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: getAdminPayments
+      summary: 'Admin: list GymOn payments and reconciliation totals'
+      description: >-
+        Returns filtered payment transactions, multi-currency reconciliation aggregates, and public
+        payment gateway status. Requires `payments.read`.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string }
+        - name: to
+          in: query
+          schema: { type: string }
+        - name: method
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Filtered payments, reconciliation totals, and gateway status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payments: { type: array, items: { type: object } }
+                  reconciliation: { type: object }
+                  gateway: { type: object }
+                  paymentGateway: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/payments/export:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: exportAdminPayments
+      summary: 'Admin: export payments ledger as CSV'
+      description: Exports filtered payment transactions as CSV (`gymon-payments.csv`). Requires `payments.read`. Audited.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string }
+        - name: to
+          in: query
+          schema: { type: string }
+        - name: method
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Payments CSV file.
+          content:
+            text/csv:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/payments/record:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: recordAdminManualPayment
+      summary: 'Admin: record an offline or manual payment and activate plan'
+      description: >-
+        Records a paid manual transaction (UPI, cash, bank transfer, etc.), supersedes any active
+        subscription, creates a paid subscription record, and returns updated reconciliation totals.
+        Requires `payments.refund` permission. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, planId, amountMinor]
+              properties:
+                userId: { type: string }
+                planId: { type: string }
+                amountMinor: { type: integer, minimum: 1 }
+                currency: { type: string, pattern: '^[A-Z]{3}$' }
+                method: { type: string, default: manual }
+                reference: { type: string, maxLength: 120 }
+                reason: { type: string, maxLength: 240 }
+      responses:
+        '200':
+          description: Payment and subscription recorded with reconciliation summary.
+          content:
+            application/json:
+              schema: { type: object, properties: { payment: { type: object }, subscription: { type: object }, reconciliation: { type: object } } }
+        '400':
+          description: Invalid plan, amount or currency.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: User not found (`missing-user`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/payments/verify:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: verifyAdminPayment
+      summary: 'Admin: verify a pending online payment status with gateway'
+      description: Queries the configured online gateway (`order-status`) for a pending transaction and reconciles activation. Requires `payments.refund`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paymentId: { type: string, maxLength: 100 }
+                orderId: { type: string, maxLength: 160 }
+      responses:
+        '200':
+          description: Verification status and updated reconciliation summary.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Payment record not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/payments/refund:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: refundAdminPayment
+      summary: 'Admin: issue a partial or full payment refund'
+      description: >-
+        Records an audited partial or full refund against a paid payment. Full refunds set
+        `status: refunded` and cancel the linked active subscription. Requires `payments.refund`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                paymentId: { type: string }
+                id: { type: string }
+                amountMinor: { type: integer, minimum: 1, description: Omit for full remaining refundable balance. }
+                reason: { type: string, maxLength: 240 }
+      responses:
+        '200':
+          description: Updated payment and reconciliation summary.
+          content:
+            application/json:
+              schema: { type: object, properties: { payment: { type: object }, reconciliation: { type: object } } }
+        '400':
+          description: Invalid refund amount or missing reason (`reason-required`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Payment not found (`payment-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Payment already refunded (`already-refunded`) or not in a paid state (`payment-not-paid`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/admin/notifications:
     get:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: getAdminNotifications
-      summary: 'Admin: notification provider, event and template settings'
+      summary: 'Admin: notification provider, event, template and campaign settings'
+      description: Requires `notifications.read`.
       responses:
         '200':
-          description: Safe configuration view; provider credentials are masked and never returned.
+          description: Safe configuration view, delivery summary and recent campaigns; secrets are masked.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/NotificationAdminConfig' }
@@ -6692,12 +8749,12 @@ paths:
   /api/admin/notifications/provider:
     put:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: saveNotificationProvider
-      summary: 'Admin: save SMS or SendDesk settings'
+      summary: 'Admin: save notification provider settings'
       description: >-
-        Provider keys are encrypted at rest and masked in responses. IndiaMail cannot be
-        configured until its API contract is verified. Live WhatsApp sending cannot be enabled
-        until SendDesk approval and WhatsApp Business Platform compliance have been verified.
+        Provider credentials are encrypted at rest and masked in responses. Supports `sms`, `whatsapp`,
+        `smtp`, `in_app`, `push` (`email` / IndiaMail remains unavailable until verified). Requires `notifications.manage`.
       requestBody:
         required: true
         content:
@@ -6706,12 +8763,20 @@ paths:
               type: object
               required: [provider, settings]
               properties:
-                provider: { type: string, enum: [sms, whatsapp, email] }
+                provider: { type: string, enum: [sms, whatsapp, smtp, in_app, push, email] }
                 settings:
                   type: object
                   properties:
                     enabled: { type: boolean }
                     apiKey: { type: string, writeOnly: true }
+                    password: { type: string, writeOnly: true }
+                    host: { type: string }
+                    port: { type: integer }
+                    secure: { type: boolean }
+                    username: { type: string }
+                    senderName: { type: string }
+                    senderEmail: { type: string }
+                    testRecipient: { type: string }
                     simSlot: { type: integer, enum: [0, 1] }
                     priority: { type: string, enum: [HIGH, NORMAL, LOW] }
                     sessionId: { type: string }
@@ -6728,7 +8793,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: Missing key, unverified SendDesk approval, or IndiaMail documentation unavailable.
+          description: Missing key, invalid provider settings, or IndiaMail documentation unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6738,11 +8803,12 @@ paths:
   /api/admin/notifications/test-connection:
     post:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: testNotificationConnection
-      summary: 'Admin: test SMS or list SendDesk sessions'
+      summary: 'Admin: test notification provider connectivity'
       description: >-
-        This performs a provider status/balance request, not a message send. IndiaMail is
-        unavailable. Live WhatsApp message testing is separately blocked pending provider approval.
+        Performs a provider status/SMTP handshake/in-app check, not a message send. IndiaMail is
+        unavailable. Requires `notifications.manage`.
       requestBody:
         required: true
         content:
@@ -6751,7 +8817,7 @@ paths:
               type: object
               required: [provider]
               properties:
-                provider: { type: string, enum: [sms, whatsapp, email] }
+                provider: { type: string, enum: [sms, whatsapp, smtp, in_app, push, email] }
       responses:
         '200':
           description: Provider connection or status result.
@@ -6772,9 +8838,8 @@ paths:
       operationId: sendAdminNotificationTest
       summary: 'Admin: send a provider test message'
       description: >-
-        Sends only to the saved admin test recipient. WhatsApp test sends are blocked with
-        `senddesk-approval-unverified` until provider approval and official-platform compliance
-        have been reconciled. IndiaMail sending is unavailable.
+        Sends only to the saved admin test recipient. SendDesk uses a Baileys/WhatsApp Web session;
+        IndiaMail sending is unavailable until its actual API contract can be verified.
       requestBody:
         required: true
         content:
@@ -6783,7 +8848,7 @@ paths:
               type: object
               required: [channel]
               properties:
-                channel: { type: string, enum: [sms, whatsapp, email] }
+                channel: { type: string, enum: [sms, whatsapp, email, in_app, push] }
                 recipient: { type: string, description: Must match the saved admin test recipient. }
                 event: { type: string }
                 content: { type: string, maxLength: 4000 }
@@ -6800,7 +8865,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: Provider disabled, or WhatsApp approval has not been verified.
+          description: Provider is disabled or not configured.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6842,7 +8907,7 @@ paths:
       tags: [admin]
       operationId: listSendDeskSessions
       summary: 'Admin: list SendDesk sessions'
-      description: Status inspection is read-only; pairing and outbound messages remain disabled pending approval.
+      description: Lists configured SendDesk sessions. Pairing actions are available to an administrator.
       responses:
         '200':
           description: Available SendDesk sessions.
@@ -6856,17 +8921,9 @@ paths:
     post:
       tags: [admin]
       operationId: startSendDeskSession
-      summary: 'Admin: start WhatsApp pairing (currently blocked)'
-      description: >-
-        Returns HTTP 409 `senddesk-approval-unverified` until SendDesk official-provider approval
-        and WhatsApp Business Platform compliance are verified. No pairing request is sent now.
+      summary: 'Admin: start WhatsApp pairing'
+      description: Starts the configured SendDesk session; QR pairing may be required.
       responses:
-        '409':
-          description: Pairing disabled pending approval reconciliation.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-              example: { error: 'WhatsApp pairing is disabled until SendDesk official-provider approval and compliance are verified.', code: senddesk-approval-unverified }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -6874,14 +8931,9 @@ paths:
     get:
       tags: [admin]
       operationId: getSendDeskQr
-      summary: 'Admin: get a WhatsApp pairing QR (currently blocked)'
-      description: Pairing QR retrieval is blocked until official-provider approval and compliance are verified.
+      summary: 'Admin: get a WhatsApp pairing QR'
+      description: Returns the current pairing QR with no-store response headers.
       responses:
-        '409':
-          description: Pairing disabled pending approval reconciliation.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -7024,8 +9076,7 @@ paths:
       operationId: updateNotificationEvents
       summary: 'Admin: update event channel rules'
       description: >-
-        Rules are fail-closed for WhatsApp while SendDesk approval is unverified; requested
-        WhatsApp event flags are stored as false and do not queue messages.
+        Stores administrator-selected event-to-channel rules, including WhatsApp.
       requestBody:
         required: true
         content:
@@ -7046,6 +9097,57 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/notifications/reminders:
+    put:
+      tags: [admin]
+      operationId: updateNotificationReminderSchedule
+      summary: 'Admin: configure subscription reminder timing'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reminders]
+              properties:
+                reminders:
+                  type: object
+                  properties:
+                    remind3Days: { type: boolean }
+                    remind1Day: { type: boolean }
+                    afterExpiryEnabled: { type: boolean }
+                    afterExpiryDays: { type: integer, minimum: 1, maximum: 90 }
+      responses:
+        '200': { description: Saved reminder schedule., content: { application/json: { schema: { type: object } } } }
+        '400': { description: Invalid reminder schedule., content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/notifications/announcements:
+    post:
+      tags: [admin]
+      operationId: queueAdminAnnouncement
+      summary: 'Admin: queue an individual or bulk announcement'
+      description: Messages use the durable queue and honor event rules, user channel preferences and marketing consent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userIds, channels, content]
+              properties:
+                userIds: { type: array, minItems: 1, maxItems: 500, items: { type: string } }
+                channels: { type: array, minItems: 1, items: { type: string, enum: [sms, whatsapp, email, in_app, push] } }
+                content: { type: string, minLength: 1, maxLength: 4000 }
+                sendAt: { oneOf: [{ type: string, format: date-time }, { type: integer }] }
+                promotional: { type: boolean }
+      responses:
+        '200': { description: Queue summary., content: { application/json: { schema: { type: object } } } }
+        '400': { description: Invalid audience, channel, message or schedule., content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -7100,7 +9202,7 @@ paths:
       parameters:
         - in: query
           name: channel
-          schema: { type: string, enum: [sms, whatsapp, email] }
+          schema: { type: string, enum: [sms, whatsapp, email, in_app, push] }
         - in: query
           name: status
           schema: { type: string, enum: [pending, accepted, delivered, failed, unknown] }
@@ -7133,9 +9235,50 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/admin/notifications/retry:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: retryNotificationDelivery
+      summary: 'Admin: retry a failed notification delivery'
+      description: Retries an eligible failed/unknown notification delivery (contact OTP rows cannot be retried). Requires `notifications.manage`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string }
+                deliveryId: { type: string }
+      responses:
+        '200':
+          description: Retry execution result and updated delivery row.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Missing delivery id (`missing-id`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Delivery not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Delivery is not retryable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /api/admin/notifications/preview:
     post:
       tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
       operationId: previewNotificationTemplate
       summary: 'Admin: render a notification preview without sending'
       requestBody:
@@ -7147,7 +9290,7 @@ paths:
               required: [event, channel]
               properties:
                 event: { type: string }
-                channel: { type: string, enum: [sms, whatsapp, email] }
+                channel: { type: string, enum: [sms, whatsapp, email, in_app, push] }
                 content: { type: string, maxLength: 4000 }
                 variables: { type: object }
       responses:
@@ -7163,6 +9306,189 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/campaigns:
+    get:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminListCampaigns
+      summary: 'Admin: list notification campaigns'
+      description: Requires `campaigns.manage`.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, scheduled, published, expired] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: Campaign list.
+          content:
+            application/json:
+              schema: { type: object, properties: { campaigns: { type: array, items: { type: object } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Campaign manager unavailable (`service-disabled`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminCreateCampaign
+      summary: 'Admin: create a notification campaign'
+      description: Creates a draft or scheduled multi-channel notification campaign. Requires `campaigns.manage`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, maxLength: 160 }
+                body: { type: string, maxLength: 4000 }
+                content: { type: string, maxLength: 4000 }
+                target: { type: string, enum: [all, active_subscribers, trial_users, expired_subscribers, selected], default: all }
+                userIds: { type: array, items: { type: string } }
+                channels: { type: array, items: { type: string, enum: [sms, whatsapp, email, in_app, push] } }
+                promotional: { type: boolean, default: false }
+                scheduledAt: { oneOf: [{ type: string, format: date-time }, { type: integer }, { type: 'null' }] }
+                expiresAt: { oneOf: [{ type: string, format: date-time }, { type: integer }, { type: 'null' }] }
+      responses:
+        '201':
+          description: Created campaign.
+          content:
+            application/json:
+              schema: { type: object, properties: { campaign: { type: object } } }
+        '400':
+          description: Invalid campaign payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Campaign manager unavailable (`service-disabled`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/campaigns/{id}:
+    put:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminUpdateCampaign
+      summary: 'Admin: update a draft or scheduled campaign'
+      description: Requires `campaigns.manage`. Published or expired campaigns cannot be edited (`409 campaign-locked`).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Updated campaign.
+          content:
+            application/json:
+              schema: { type: object, properties: { campaign: { type: object } } }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Campaign not found (`campaign-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Campaign is locked (`campaign-locked`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Campaign manager unavailable (`service-disabled`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminDeleteCampaign
+      summary: 'Admin: delete a campaign'
+      description: Requires `campaigns.manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Campaign deleted.
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean, const: true }, id: { type: string } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Campaign not found (`campaign-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Campaign manager unavailable (`service-disabled`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/campaigns/{id}/publish:
+    post:
+      tags: [admin]
+      security: [{ adminPortalCookieAuth: [] }]
+      operationId: adminPublishCampaign
+      summary: 'Admin: publish a campaign to targeted users'
+      description: >-
+        Resolves the campaign audience, queues notifications across configured channels, delivers
+        in-app inbox notifications immediately, and records delivery stats. Idempotent if already
+        published. Requires `campaigns.manage`. Audited.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Campaign publish result and stats.
+          content:
+            application/json:
+              schema: { type: object, properties: { campaign: { type: object }, duplicate: { type: boolean }, targeted: { type: integer }, queued: { type: integer }, skipped: { type: integer } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Campaign not found (`campaign-not-found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Campaign already expired (`campaign-expired`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Campaign manager unavailable (`service-disabled`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
 components:
   securitySchemes:
@@ -7378,14 +9704,20 @@ components:
               properties:
                 address: { type: string }
                 verifiedAt: { oneOf: [{ type: integer }, { type: 'null' }] }
+                savedAt: { oneOf: [{ type: integer }, { type: 'null' }] }
+                source: { oneOf: [{ type: string }, { type: 'null' }] }
                 pending: { type: boolean }
             phone:
               type: object
               properties:
                 number: { type: string, description: Currently verified number, or legacy unverified value. }
                 verifiedAt: { oneOf: [{ type: integer }, { type: 'null' }] }
+                savedAt: { oneOf: [{ type: integer }, { type: 'null' }] }
+                source: { oneOf: [{ type: string }, { type: 'null' }] }
                 pending: { type: boolean }
                 pendingNumber: { oneOf: [{ type: string }, { type: 'null' }], description: Replacement target; becomes `number` only after OTP verification. }
+        missingContacts: { type: boolean }
+        selfServeContactSave: { type: boolean }
         preferences:
           type: object
           properties:
@@ -7409,37 +9741,44 @@ components:
       properties:
         id: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,39}$' }
         name: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 500 }
         durationDays: { type: integer, minimum: 0, maximum: 3660 }
         durationMonths: { type: integer, minimum: 0, maximum: 120 }
         currency: { oneOf: [{ type: string, pattern: '^[A-Z]{3}$' }, { type: 'null' }], description: Explicit ISO-style 3-letter code, or unset. }
         priceMinor: { oneOf: [{ type: integer, minimum: 0 }, { type: 'null' }], description: Amount in the currency's minor units, or unset. }
+        promotionalPriceMinor: { oneOf: [{ type: integer, minimum: 0 }, { type: 'null' }], description: Optional promotional price, no greater than the base price. }
         enabled: { type: boolean }
+        visible: { type: boolean }
+        trialAvailable: { type: boolean }
+        renewalPolicy: { type: string, enum: [manual, auto-free] }
 
     SubscriptionConfig:
       type: object
       properties:
         trialEnabled: { type: boolean }
         trialDays: { type: integer, minimum: 1, maximum: 90 }
-        paymentGateway: { type: 'null', description: No GymOn gateway is currently selected. }
+        renewalPolicy: { type: string, enum: [manual, auto-free] }
+        paymentGateway: { oneOf: [{ type: object, additionalProperties: true }, { type: 'null' }], description: Public payment gateway config (never exposes webhook secret). }
 
     SubscriptionRecord:
       type: object
       properties:
         id: { type: string }
         userId: { type: string }
-        kind: { type: string, enum: [trial, manual] }
+        kind: { type: string, enum: [trial, manual, free, paid] }
         planId: { type: string }
         planName: { type: string }
         planPrice: { type: string }
         currency: { oneOf: [{ type: string }, { type: 'null' }] }
-        status: { type: string, enum: [active, expired, superseded] }
+        status: { type: string, enum: [active, expired, superseded, cancelled] }
         startedAt: { type: integer, description: Epoch milliseconds. }
         expiresAt: { type: integer, description: Epoch milliseconds. }
         createdAt: { type: integer, description: Epoch milliseconds. }
         updatedAt: { type: integer, description: Epoch milliseconds. }
         createdBy: { type: string }
+        cancelledBy: { type: string }
         source: { type: string }
-        paymentId: { type: 'null' }
+        paymentId: { oneOf: [{ type: string }, { type: 'null' }] }
         adminReason: { type: string }
 
     SubscriptionSummary:
@@ -7455,7 +9794,8 @@ components:
             email: { type: boolean }
             phone: { type: boolean }
         trialEligible: { type: boolean }
-        checkoutEnabled: { type: boolean, const: false }
+        checkoutEnabled: { type: boolean }
+        selfServeEnabled: { type: boolean }
 
     AdminAnalytics:
       type: object
@@ -7464,10 +9804,10 @@ components:
         range:
           type: object
           properties:
-            days: { type: integer, enum: [7, 30, 90] }
+            days: { type: integer }
             from: { type: string, format: date }
             to: { type: string, format: date }
-            bucket: { type: string, enum: [day, week] }
+            bucket: { type: string, enum: [day, week, month] }
         users:
           type: object
           properties:
@@ -7501,18 +9841,34 @@ components:
             expiringWithin7Days: { type: integer }
             createdInRange: { type: integer }
             expiredRecords: { type: integer }
+            series: { type: array, items: { type: object, properties: { from: { type: string, format: date }, to: { type: string, format: date }, activated: { type: integer } } } }
         payments:
           type: object
           properties:
             recordedPayments: { type: integer }
-            verifiedRevenueMinor: { oneOf: [{ type: integer }, { type: 'null' }], description: Null while no verified GymOn payment gateway is configured. }
+            verifiedRevenueMinor: { oneOf: [{ type: integer }, { type: 'null' }], description: Null while no payment records or gateway exist. }
+            totalRevenueMinor: { type: integer }
+            weeklyRevenueMinor: { type: integer }
+            monthlyRevenueMinor: { type: integer }
+            refundedMinor: { type: integer }
+            netRevenueMinor: { type: integer }
             currency: { oneOf: [{ type: string }, { type: 'null' }] }
-            available: { type: boolean, const: false }
-            reason: { type: string }
+            paidCount: { type: integer }
+            pendingCount: { type: integer }
+            failedCount: { type: integer }
+            refundedCount: { type: integer }
+            failureRate: { type: number }
+            refundRate: { type: number }
+            available: { type: boolean }
+            reason: { oneOf: [{ type: string }, { type: 'null' }] }
+            revenueSeries: { type: array, items: { type: object } }
+        revenue:
+          type: object
+          additionalProperties: true
         notifications:
           type: object
           description: Retained delivery-log counts in the selected range; queued is the current queue.
-          additionalProperties: { type: integer }
+          additionalProperties: true
         operations:
           type: object
           properties:
@@ -7521,6 +9877,10 @@ components:
             auditLoggingEnabled: { type: boolean }
             adminDataViewEnabled: { type: boolean }
             serverBackupManaged: { type: boolean, const: false }
+        analytics:
+          type: object
+          description: Extended retention, conversion, planPopularity, notifications, payments and featureUsage blocks.
+          additionalProperties: true
 
     AdminSubscriptionConfig:
       type: object
@@ -7533,13 +9893,11 @@ components:
         - $ref: '#/components/schemas/AdminSubscriptionConfig'
         - type: object
           properties:
+            stats: { type: object, additionalProperties: true }
+            reconciliation: { type: object, additionalProperties: true }
             subscriptions: { type: array, items: { $ref: '#/components/schemas/SubscriptionRecord' } }
             payments: { type: array, items: { type: object } }
-            paymentGateway:
-              type: object
-              properties:
-                enabled: { type: boolean, const: false }
-                reason: { type: string }
+            paymentGateway: { type: object, additionalProperties: true }
 
     NotificationAdminConfig:
       type: object
@@ -7547,7 +9905,9 @@ components:
         providers: { type: object, additionalProperties: { type: object } }
         events: { type: object, additionalProperties: { type: object } }
         templates: { type: object, additionalProperties: { type: object } }
+        reminders: { type: object, additionalProperties: true }
         deliveries: { type: object }
+        campaigns: { type: array, items: { type: object } }
         indiaMail:
           type: object
           properties:
@@ -8224,6 +10584,12 @@ components:
             resetUntil:
               oneOf: [{ type: number }, { type: 'null' }]
               description: PASSWORD_LOGIN instances only. Expiry (ms) of an unused reset code.
+            contacts:
+              type: object
+              description: Stored profile contacts (Gmail/email and phone) for Admin visibility.
+              properties:
+                email: { oneOf: [{ type: string }, { type: 'null' }] }
+                phone: { oneOf: [{ type: string }, { type: 'null' }] }
             recoveryUntil:
               oneOf: [{ type: number }, { type: 'null' }]
               description: Expiry (ms) of an unused recovery code (POST /api/admin/user/recovery, recover.js).
@@ -8501,7 +10867,7 @@ components:
         provider: { type: string }
         providers:
           type: array
-          description: Every provider this build knows, and what each one needs.
+          description: Active providers this build exposes (excludes disabled providers such as openai, codex, chatgpt).
           items:
             type: object
             properties:
@@ -8516,10 +10882,15 @@ components:
               keyOptional: { type: boolean }
               keyPlaceholder: { oneOf: [{ type: string }, { type: 'null' }] }
               defaultModel: { oneOf: [{ type: string }, { type: 'null' }] }
+              keyUrl: { oneOf: [{ type: string }, { type: 'null' }] }
+              signIn: { oneOf: [{ type: string }, { type: 'null' }] }
+              web: { type: boolean }
+              oauth: { type: boolean }
               connected: { type: boolean, description: Whether a credential is already filed for it. }
         model: { type: string, description: The model in force for the active provider. }
         models: { type: object, description: Model per provider. Switching provider keeps them all. }
         baseUrl: { oneOf: [{ type: string }, { type: 'null' }] }
+        headers: { oneOf: [{ type: object, additionalProperties: { type: string } }, { type: 'null' }] }
         knownModels:
           oneOf: [{ type: array, items: { type: string } }, { type: 'null' }]
           description: From the live check, when the provider could be asked.
@@ -8529,7 +10900,10 @@ components:
             perProfileDaily: { type: integer }
             instanceDaily: { type: integer }
         maxMessageLen: { type: integer, description: 'How long a chat message, refinement or review note can be (200–4000, default 1000).' }
+        maxOutputTokens: { type: integer, description: 'Maximum output tokens per provider response (1024–65536).' }
         community: { type: boolean }
+        web: { type: boolean }
+        routinesUrl: { oneOf: [{ type: string }, { type: 'null' }] }
         runtime:
           type: object
           description: The live check performed while answering this request.
@@ -8562,6 +10936,17 @@ components:
             dropped: { type: boolean }
             why: { type: string }
         jobsToday: { type: integer }
+        usageStats:
+          type: object
+          description: Aggregated Coach job counts, latency, breakdown by kind, and recent errors.
+          properties:
+            totalJobs: { type: integer }
+            succeeded: { type: integer }
+            failed: { type: integer }
+            jobsToday: { type: integer }
+            averageMs: { type: integer }
+            byKind: { type: object, additionalProperties: { type: object } }
+            recentErrors: { type: array, items: { type: object } }
         lastSuccess: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
         lastError: { description: "The last failure the instance log recorded, or null." }
         recent:

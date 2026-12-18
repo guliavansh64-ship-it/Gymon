@@ -38,16 +38,14 @@ test('IndiaMail cannot be enabled or save an API key while official contract is 
   assert.equal(f.config.getProvider('email').enabled, false);
 });
 
-test('SendDesk WhatsApp remains disabled until official-provider approval and compliance are verified', async () => {
+test('SendDesk can be enabled by the administrator and event channel rules are retained', () => {
   const f = fixture();
-  f.config.saveProvider('whatsapp', { apiKey: 'wa-key', enabled: false });
-  assert.equal(f.config.getProvider('whatsapp').enabled, false);
+  f.config.saveProvider('whatsapp', { apiKey: 'wa-key', enabled: true });
+  assert.equal(f.config.getProvider('whatsapp').enabled, true);
   assert.equal(f.config.getProvider('whatsapp').maskedApiKey, '••••••••');
-  assert.throws(() => f.config.saveProvider('whatsapp', { enabled: true }), error => error.code === 'senddesk-approval-unverified');
   const events = structuredClone(f.config.state.events);
   events['trial.activated'].whatsapp = true;
-  assert.equal(f.config.updateEvents(events)['trial.activated'].whatsapp, false);
-  await assert.rejects(f.manager.testSend('whatsapp', { recipient: '+919876543210', content: 'test' }), error => error.code === 'senddesk-approval-unverified');
+  assert.equal(f.config.updateEvents(events)['trial.activated'].whatsapp, true);
 });
 
 test('templates reject unknown variables and accept the supported variable set', () => {
@@ -104,14 +102,55 @@ test('delivery summary can filter retained rows by request-time range without ch
 });
 
 test('admin plan edits preserve explicitly configured price metadata while checkout is disabled', () => {
-  const plan = { id: 'monthly', name: 'Monthly', durationDays: 0, durationMonths: 1, currency: 'INR', priceMinor: 29900, enabled: true };
+  const plan = { id: 'monthly', name: 'Monthly', durationDays: 0, durationMonths: 1, currency: 'INR', priceMinor: 29900, promotionalPriceMinor: 24900, description: 'Monthly GymOn access', enabled: true, visible: false, trialAvailable: true };
   const db = { productPlans: [plan], productConfig: { trialEnabled: true, trialDays: 7 }, productSubscriptions: [], productPayments: [] };
   const sys = new SubscriptionSystem({ db, users: () => [], saveDb: () => {} });
   const saved = sys.setConfig({ plans: [{ ...plan, name: 'Monthly access' }] });
   assert.equal(saved.plans[0].name, 'Monthly access');
   assert.equal(saved.plans[0].currency, 'INR');
   assert.equal(saved.plans[0].priceMinor, 29900);
+  assert.equal(saved.plans[0].promotionalPriceMinor, 24900);
+  assert.equal(saved.plans[0].description, 'Monthly GymOn access');
+  assert.equal(saved.plans[0].visible, false);
+  assert.equal(sys.summary('u1').plans.length, 0);
   assert.equal(sys.summary('u1').checkoutEnabled, false);
+});
+
+test('invalid plan promotional prices are rejected server-side', () => {
+  const db = { productPlans: undefined, productConfig: undefined, productSubscriptions: [], productPayments: [] };
+  const sys = new SubscriptionSystem({ db, users: () => [], saveDb: () => {} });
+  assert.throws(() => sys.setConfig({ plans: [{ id: 'bad', name: 'Bad', durationDays: 7, durationMonths: 0, currency: 'INR', priceMinor: 1000, promotionalPriceMinor: 1200 }] }), error => error.code === 'invalid-promotional-price');
+});
+
+test('admin can extend and cancel an active subscription with audit metadata', () => {
+  let now = Date.UTC(2030, 0, 1);
+  const row = { id: 'sub-existing', userId: 'u1', kind: 'manual', planId: 'monthly', planName: 'Monthly', status: 'active', startedAt: now, expiresAt: now + 5 * 86400000, createdAt: now };
+  const db = { productPlans: undefined, productConfig: undefined, productSubscriptions: [row], productPayments: [] };
+  const sys = new SubscriptionSystem({ db, users: () => [{ id: 'u1' }], saveDb: () => {}, now: () => now });
+  const extended = sys.extend({ subscriptionId: row.id, days: 7, reason: 'Support request', adminId: 'admin1' });
+  assert.equal(extended.expiresAt, now + 12 * 86400000);
+  assert.equal(extended.adminExtension.adminId, 'admin1');
+  const cancelled = sys.cancel({ subscriptionId: row.id, reason: 'Owner request', adminId: 'admin1' });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.adminCancellation.reason, 'Owner request');
+  assert.throws(() => sys.extend({ subscriptionId: row.id, days: 7, adminId: 'admin1' }), error => error.code === 'missing-subscription');
+});
+
+test('admin subscription snapshot includes server-derived counts and verified payment revenue', () => {
+  const now = Date.UTC(2030, 0, 1);
+  const db = {
+    productPlans: undefined, productConfig: undefined,
+    productSubscriptions: [
+      { id: 's1', userId: 'u1', kind: 'paid', planName: 'Monthly', status: 'active', expiresAt: now + 2 * 86400000, createdAt: now },
+      { id: 's2', userId: 'u2', kind: 'trial', planName: 'Trial', status: 'expired', expiresAt: now - 1, createdAt: now - 8 * 86400000 },
+    ],
+    productPayments: [{ status: 'succeeded', amountMinor: 29900 }, { status: 'pending', amountMinor: 10000 }],
+  };
+  const sys = new SubscriptionSystem({ db, users: () => [], saveDb: () => {}, now: () => now });
+  assert.deepEqual(sys.adminSnapshot().stats, {
+    totalSubscribers: 1, activeSubscriptions: 1, expiredSubscriptions: 0,
+    activeTrials: 0, expiredTrials: 1, upcomingExpirations: 1, revenueMinor: 29900,
+  });
 });
 
 test('subscription trial requires verified email and phone, starts once, and scheduler emits expiry events once', async () => {
@@ -133,4 +172,46 @@ test('subscription trial requires verified email and phone, starts once, and sch
   assert.equal(db.productSubscriptions[0].status, 'expired');
   assert.equal(row.status, 'active'); // activateTrial returns a snapshot, not the mutable DB row.
   assert.ok(queued.some(item => item.event === 'trial.expired'));
+});
+
+test('SubscriptionSystem supports free self-serve plan activation, switching, and user cancellation', () => {
+  let now = Date.UTC(2030, 0, 15);
+  const db = { productPlans: undefined, productConfig: undefined, productSubscriptions: [], productPayments: [] };
+  const user = { id: 'u1', name: 'Mira' };
+  let saves = 0;
+  const sys = new SubscriptionSystem({ db, users: () => [user], saveDb: () => { saves += 1; }, now: () => now });
+  sys.setConfig({ plans: sys.plans().map(plan => ({ ...plan, priceMinor: 0, currency: 'INR' })) });
+
+  assert.equal(sys.summary('u1').selfServeEnabled, true);
+  assert.equal(sys.summary('u1').checkoutEnabled, false);
+  assert.throws(() => sys.activateFreePlan('u1', 'nonexistent'), error => error.code === 'invalid-plan');
+
+  const savesBeforeConfig = saves;
+  sys.setConfig({ selfServeEnabled: false });
+  assert.equal(sys.summary('u1').selfServeEnabled, false);
+  assert.throws(() => sys.activateFreePlan('u1', 'monthly', now), error => error.code === 'free-self-serve-disabled');
+  sys.setConfig({ selfServeEnabled: true });
+
+  const monthly = sys.activateFreePlan('u1', 'monthly', now);
+  assert.equal(monthly.kind, 'free');
+  assert.equal(monthly.planId, 'monthly');
+  assert.equal(monthly.planPrice, 'Free');
+  assert.equal(monthly.source, 'self-serve-free');
+  assert.equal(monthly.paymentId, null);
+  assert.equal(monthly.status, 'active');
+  assert.equal(monthly.expiresAt, Date.UTC(2030, 1, 15));
+  assert.equal(saves, savesBeforeConfig + 3);
+
+  now += 3 * 86400000;
+  const yearly = sys.activateFreePlan('u1', 'yearly', now);
+  assert.equal(yearly.planId, 'yearly');
+  assert.equal(db.productSubscriptions[0].status, 'superseded');
+  assert.equal(sys.current('u1').id, yearly.id);
+
+  now += 86400000;
+  const cancelled = sys.cancelByUser('u1', now);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.cancelledBy, 'u1');
+  assert.equal(sys.current('u1'), null);
+  assert.throws(() => sys.cancelByUser('u1', now), error => error.code === 'missing-subscription');
 });

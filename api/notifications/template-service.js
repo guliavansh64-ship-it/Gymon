@@ -27,7 +27,7 @@ export class NotificationTemplateService {
       if (!VARIABLES.includes(name)) return '';
       const value = variables[name];
       if (value === undefined || value === null) return '';
-      return String(value).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500);
+      return String(value).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, name === 'announcement_content' ? 4000 : 500);
     });
   }
 

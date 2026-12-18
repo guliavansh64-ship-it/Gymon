@@ -2,14 +2,12 @@
 // mobile flavor has no backend at all by default). This is the alternative — pairing the app to
 // an already self-hosted openGym server instead of keeping data device-local.
 //
-// Passkeys can't be used from inside the app's own WebView (its origin never matches the
-// server's RP_ID), so auth here is a short one-time code redeemed from an already signed-in
-// browser tab (Settings → "Pair the mobile app") for a bearer token — see api/server.js's
-// /api/pair/create + /api/pair/redeem.
-import { pairRedeem, setRemoteAuth } from './api.js'
+// Direct Android sign-in and browser pairing both store a bearer session for the selected server.
+import { pairRedeem, mobilePasswordLogin, mobilePasswordRegister, setRemoteAuth } from './api.js'
 import { phoneSignIn } from './oidc-app.js'
 import { loadRemoteFile, saveRemoteFile } from './mobile.js'
 import { clearCfAccess } from './cf-access.js'
+import { isEmbeddedToken } from './android-embedded-server.js'
 
 // Accepts what someone actually types: bare host, no scheme, trailing slash, stray whitespace.
 // Defaults to https:// (self-hosting docs already push for HTTPS; the one exception, localhost,
@@ -25,8 +23,43 @@ export function normalizeServerUrl(raw) {
   } catch (e) { return null }
 }
 
+// The address last typed on this phone, kept even when the code turned out to be wrong or the
+// phone was disconnected since: the connect sheet opens with it filled instead of empty, so a
+// second try is an edit, not typing the whole thing again. It stays on the phone; the pairing
+// request is the only thing that goes to it.
+const LAST_SERVER_KEY = 'gym_last_server'
+
+export function lastServerUrl() {
+  try { return normalizeServerUrl(localStorage.getItem(LAST_SERVER_KEY)) || '' } catch (e) { return '' }
+}
+
+export function rememberServerUrl(raw) {
+  const base = normalizeServerUrl(raw)
+  if (!base) return ''
+  try { localStorage.setItem(LAST_SERVER_KEY, base) } catch (e) { /* storage full or blocked */ }
+  return base
+}
+
+// What the connect sheet starts with: this build's own server, when it was made for one
+// (VITE_DEFAULT_SERVER at build time, docs/MOBILE.md), else the last address typed here.
+export function defaultServerUrl() {
+  return normalizeServerUrl(import.meta.env.VITE_DEFAULT_SERVER || '') || lastServerUrl()
+}
+
 export async function loadRemote() {
   return loadRemoteFile()
+}
+
+export function requireMobileSession(supported) {
+  if (!supported) throw new Error('The server did not return a mobile session. Update the GymOn server and try again.')
+}
+
+export async function saveMobileSignIn(base, { token, user }) {
+  requireMobileSession(typeof token === 'string' && !!token && !!user?.id)
+  await saveRemoteFile({ mode: 'remote', base, token, user }, { required: true })
+  if (!isEmbeddedToken(token)) rememberServerUrl(base)
+  setRemoteAuth(base, token)
+  return user
 }
 
 export async function chooseLocal() {
@@ -52,7 +85,7 @@ export async function renewToken(remote, token) {
 // Redeems the pairing code, wires api.js at the resolved base, and persists the connection so
 // boot() can restore it on the next launch.
 export async function connect(rawUrl, code) {
-  const base = normalizeServerUrl(rawUrl)
+  const base = rememberServerUrl(rawUrl)
   if (!base) throw new Error('Enter a valid server address')
   const { token, user } = await pairRedeem(base, String(code || '').trim())
   setRemoteAuth(base, token)
@@ -62,9 +95,21 @@ export async function connect(rawUrl, code) {
 
 // The same, through the server's identity provider instead of a pairing code (lib/oidc-app.js).
 export async function connectWithProvider(rawUrl, label, signIn = phoneSignIn) {
-  const base = normalizeServerUrl(rawUrl)
+  const base = rememberServerUrl(rawUrl)
   if (!base) throw new Error('Enter a valid server address')
   const { token, user } = await signIn(base, label)
+  setRemoteAuth(base, token)
+  await saveRemoteFile({ mode: 'remote', base, token, user })
+  return user
+}
+
+// Or directly from the phone app with username/e-mail + password (POST /api/mobile/login|register/password).
+export async function connectWithPassword(rawUrl, { mode = 'login', name, password, code = '', email = '' } = {}) {
+  const base = rememberServerUrl(rawUrl)
+  if (!base) throw new Error('Enter a valid server address')
+  const { token, user } = mode === 'register'
+    ? await mobilePasswordRegister(base, name, password, code, email)
+    : await mobilePasswordLogin(base, name, password)
   setRemoteAuth(base, token)
   await saveRemoteFile({ mode: 'remote', base, token, user })
   return user

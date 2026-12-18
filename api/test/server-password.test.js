@@ -71,12 +71,14 @@ async function startServer(t, { env = {}, users = [], creds = [], invites = [] }
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   const adminCookie = writeTestAdmin(dataDir, SECRET);
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users, creds, subs: [], invites }));
+  const spawnEnv = {
+    ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost',
+    PASSWORD_LOGIN: '1', TRUST_PROXY: '1', INVITE_ONLY: '', ADMIN_UIDS: '', AUDIT_LOG: '1', ...env
+  };
+  if (spawnEnv.PASSWORD_LOGIN === undefined) delete spawnEnv.PASSWORD_LOGIN;
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost',
-      PASSWORD_LOGIN: '1', TRUST_PROXY: '1', INVITE_ONLY: '', ADMIN_UIDS: '', AUDIT_LOG: '1', ...env
-    }
+    env: spawnEnv
   });
   const h = { api: '', log: '', dataDir, adminCookie };
   child.stdout.on('data', d => h.log += d);
@@ -108,6 +110,7 @@ test('with PASSWORD_LOGIN off every password route is a 404 and /api/config says
   const cookie = `gymsid=${mintSession('u1')}`;
   for (const [m, p] of [
     ['POST', '/api/login/password'], ['POST', '/api/register/password'], ['POST', '/api/login/password-reset'],
+    ['POST', '/api/mobile/login/password'], ['POST', '/api/mobile/register/password'],
     ['GET', '/api/account/password'], ['POST', '/api/account/password'], ['DELETE', '/api/account/password'],
     ['POST', '/api/admin/user/password-reset']
   ]) {
@@ -645,4 +648,152 @@ test('a disabled account is refused even with the right password', async t => {
   const r = await login(h, 'Ana', GOOD, '198.51.100.150');
   assert.equal(r.status, 403);
   assert.equal(r.cookie, null);
+});
+
+test('PASSWORD_LOGIN defaults to enabled when omitted from environment', async t => {
+  const h = await startServer(t, { env: { PASSWORD_LOGIN: undefined } });
+  const cfg = await h.req('GET', '/api/config');
+  assert.equal(cfg.body.password_login, true);
+  const reg = await h.req('POST', '/api/register/password', { body: { name: 'DefaultUser', password: GOOD }, ip: '198.51.100.250' });
+  assert.equal(reg.status, 200);
+  assert.ok(reg.cookie);
+  const signIn = await login(h, 'DefaultUser', GOOD, '198.51.100.251');
+  assert.equal(signIn.status, 200);
+  assert.equal(signIn.body.user.name, 'DefaultUser');
+});
+
+test('mobile password register and login are CSRF-exempt, set no Set-Cookie, and authenticate Bearer requests', async t => {
+  const h = await startServer(t);
+  const mobilePost = async (p, body, { ip = '198.51.100.10', headers = {} } = {}) => {
+    const r = await fetch(`${h.api}${p}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip, ...headers },
+      body: JSON.stringify(body)
+    });
+    return { status: r.status, body: await r.json(), headers: r.headers };
+  };
+
+  // No Origin or Sec-Fetch-Site headers at all (and also works from Capacitor WebView Origin).
+  const reg = await mobilePost('/api/mobile/register/password', {
+    name: 'MobileAna', password: GOOD, email: 'MobileAna@Example.com'
+  }, { ip: '198.51.100.10' });
+  assert.equal(reg.status, 200);
+  assert.equal(typeof reg.body.token, 'string');
+  assert.ok(reg.body.token.length > 20);
+  assert.deepEqual(reg.body.user, { id: reg.body.user.id, name: 'MobileAna', admin: false });
+  assert.deepEqual(reg.headers.getSetCookie(), []);
+  assert.equal(reg.headers.get('set-cookie'), null);
+
+  // Subsequent Bearer requests succeed from a WebView origin without cookies.
+  const bearer = { Authorization: `Bearer ${reg.body.token}`, Origin: 'https://localhost', 'Sec-Fetch-Site': 'cross-site' };
+  const me = await fetch(`${h.api}/api/me`, { headers: bearer });
+  assert.equal(me.status, 200);
+  assert.equal((await me.json()).user.id, reg.body.user.id);
+
+  const contactsGet = await fetch(`${h.api}/api/account/contacts`, { headers: bearer });
+  assert.equal(contactsGet.status, 200);
+  const contactsPut = await fetch(`${h.api}/api/account/contacts`, {
+    method: 'PUT',
+    headers: { ...bearer, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'mobileana@gmail.com', phone: '+14155550199' })
+  });
+  assert.equal(contactsPut.status, 200);
+  const contactsPutBody = await contactsPut.json();
+  assert.equal(contactsPutBody.contacts.email.address, 'mobileana@gmail.com');
+  assert.equal(contactsPutBody.contacts.phone.number, '+14155550199');
+
+  const subGet = await fetch(`${h.api}/api/subscription`, { headers: bearer });
+  assert.equal(subGet.status, 200);
+  assert.ok('plans' in (await subGet.json()));
+
+  // Mobile login works with cross-site Capacitor Origin and returns a fresh Bearer token with no cookie.
+  const signIn = await mobilePost('/api/mobile/login/password', {
+    identifier: 'mobileana@example.com', password: GOOD
+  }, {
+    ip: '198.51.100.11',
+    headers: { Origin: 'capacitor://localhost', 'Sec-Fetch-Site': 'cross-site' }
+  });
+  assert.equal(signIn.status, 200);
+  assert.equal(typeof signIn.body.token, 'string');
+  assert.equal(signIn.body.user.id, reg.body.user.id);
+  assert.deepEqual(signIn.headers.getSetCookie(), []);
+  assert.equal(signIn.headers.get('set-cookie'), null);
+  assert.equal((await fetch(`${h.api}/api/me`, { headers: { Authorization: `Bearer ${signIn.body.token}` } })).status, 200);
+
+  // Audit entries recorded just like web password routes.
+  assert.ok(h.audit().some(e => e.ev === 'auth.register.ok' && e.uid === reg.body.user.id));
+  assert.ok(h.audit().some(e => e.ev === 'auth.password.ok' && e.uid === reg.body.user.id));
+});
+
+test('mobile password routes enforce bad credentials, invite-only, rate-limiting, disabled accounts, and OIDC_ONLY', async t => {
+  // 1. Invite-only + bad credentials + disabled + rate-limiting
+  const h = await startServer(t, {
+    env: { INVITE_ONLY: '1' },
+    users: [withPassword('u1', 'Ana'), withPassword('u2', 'Bea', { disabled: true })],
+    invites: [{ code: 'MOBILEINV1', created: new Date().toISOString() }]
+  });
+  const call = (p, body, ip = '198.51.100.200') =>
+    fetch(`${h.api}${p}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+      body: JSON.stringify(body)
+    }).then(async r => ({ status: r.status, body: await r.json(), headers: r.headers }));
+
+  // Invite-only enforced
+  const noInv = await call('/api/mobile/register/password', { name: 'Cleo', password: GOOD });
+  assert.equal(noInv.status, 403);
+  assert.equal(noInv.body.code, 'invite');
+  assert.deepEqual(noInv.headers.getSetCookie(), []);
+
+  const badInv = await call('/api/mobile/register/password', { name: 'Cleo', password: GOOD, code: 'WRONG' });
+  assert.equal(badInv.status, 403);
+
+  const okInv = await call('/api/mobile/register/password', { name: 'Cleo', password: GOOD, code: 'mobileinv1' });
+  assert.equal(okInv.status, 200);
+  assert.ok(okInv.body.token);
+  assert.deepEqual(okInv.headers.getSetCookie(), []);
+  // Invite is burned
+  const reuseInv = await call('/api/mobile/register/password', { name: 'Dora', password: GOOD, code: 'MOBILEINV1' }, '198.51.100.201');
+  assert.equal(reuseInv.status, 403);
+
+  // Disabled account refused
+  const dis = await call('/api/mobile/login/password', { identifier: 'Bea', password: GOOD }, '198.51.100.202');
+  assert.equal(dis.status, 403);
+  assert.equal(dis.body.code, 'disabled');
+  assert.deepEqual(dis.headers.getSetCookie(), []);
+
+  // Bad credentials & per-account rate-limiting (5 free + 6th starts lock, 7th is 429)
+  for (let i = 0; i < 6; i++) {
+    const bad = await call('/api/mobile/login/password', { identifier: 'Ana', password: 'wrong password ' + i }, `198.51.100.${210 + i}`);
+    assert.equal(bad.status, 401);
+    assert.equal(bad.body.code, 'bad-credentials');
+    assert.deepEqual(bad.headers.getSetCookie(), []);
+  }
+  const locked = await call('/api/mobile/login/password', { identifier: 'Ana', password: GOOD }, '198.51.100.220');
+  assert.equal(locked.status, 429);
+  assert.equal(locked.body.code, 'locked');
+  assert.ok(+locked.headers.get('retry-after') > 0);
+
+  // 2. OIDC_ONLY=1 refuses both mobile password signup and mobile password login
+  const oidc = await startServer(t, {
+    env: { OIDC_ISSUER: 'https://sso.example.test', OIDC_CLIENT_ID: 'gymon-test', OIDC_ONLY: '1' },
+    users: [withPassword('u1', 'Ana')]
+  });
+  const oidcReg = await fetch(`${oidc.api}/api/mobile/register/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.230' },
+    body: JSON.stringify({ name: 'NewUser', password: GOOD })
+  });
+  assert.equal(oidcReg.status, 403);
+  assert.equal((await oidcReg.json()).code, 'oidc-only');
+  assert.deepEqual(oidcReg.headers.getSetCookie(), []);
+
+  const oidcLogin = await fetch(`${oidc.api}/api/mobile/login/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.231' },
+    body: JSON.stringify({ identifier: 'Ana', password: GOOD })
+  });
+  assert.equal(oidcLogin.status, 403);
+  assert.equal((await oidcLogin.json()).code, 'oidc-only');
+  assert.deepEqual(oidcLogin.headers.getSetCookie(), []);
 });

@@ -12,7 +12,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
    same proof step adding a passkey uses. The API is a stand-in; what each form sends, and what it
    says back in the UI language, is the point. */
 const mocks = vi.hoisted(() => {
-  const state = { webauthn: true, hasData: false, sheets: [], answers: {}, calls: [] }
+  const state = { webauthn: true, hasData: false, mobile: false, sheets: [], answers: {}, calls: [] }
+  state.renewMobileToken = vi.fn(async () => {})
   state.toast = vi.fn()
   state.setUser = vi.fn()
   state.adoptProfile = vi.fn(async () => ({}))
@@ -30,7 +31,7 @@ const mocks = vi.hoisted(() => {
   })
   state.snapshot = () => ({
     S: {}, config: { password_login: true },
-    setUser: state.setUser, adoptProfile: state.adoptProfile, pushState: state.pushState, pullState: state.pullState,
+    setUser: state.setUser, adoptProfile: state.adoptProfile, pushState: state.pushState, pullState: state.pullState, renewMobileToken: state.renewMobileToken,
   })
   return state
 })
@@ -54,6 +55,7 @@ vi.mock('../lib/api.js', () => ({
   passwordResetRedeem: (...a) => mocks.passwordResetRedeem(...a),
 }))
 vi.mock('../sheets.jsx', () => ({ askAddDeviceData: vi.fn() }))
+vi.mock('../lib/mobile.js', () => ({ get MOBILE() { return mocks.mobile } }))
 
 const fail = (status, data) => Object.assign(new Error(data?.error || 'HTTP ' + status), { status, data })
 
@@ -553,4 +555,18 @@ describe('Settings → Sign-in e-mail', () => {
     const { host } = open()
     expect(button(host, 'Remove e-mail')).toBeUndefined()
   })
+  it('renews the mobile bearer token after saving a new password on MOBILE', async () => {
+    mocks.mobile = true
+    mocks.answers['POST /api/account/password'] = { ok: true, token: 'new_bearer_tok_2' }
+    const close = vi.fn(), done = vi.fn()
+    const host = mount(<PasswordSheet status={{ set: true, passkeys: 1, name: 'Ana', nameTaken: false }} close={close} done={done} />)
+    type(byPlaceholder(host, 'Current password'), 'correct horse battery')
+    type(byPlaceholder(host, 'New password'), 'newer horse battery')
+    type(byPlaceholder(host, 'Repeat the password'), 'newer horse battery')
+    await submit(host)
+    expect(mocks.renewMobileToken).toHaveBeenCalledWith('new_bearer_tok_2')
+    expect(close).toHaveBeenCalled()
+    expect(done).toHaveBeenCalled()
+  })
+
 })

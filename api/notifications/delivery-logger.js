@@ -6,8 +6,19 @@ import { atomicWrite } from '../durable.js';
 const MAX_ROWS = 3000;
 const MAX_JOBS = 1500;
 const MAX_SEEN = 8000;
+const RETRY_VAR_KEYS = ['plan_name', 'plan_price', 'expiry_date', 'remaining_days', 'renewal_link', 'transaction_id', 'announcement_content', 'title', 'campaignId', 'promotional', 'expiresAt'];
 const str = (value, max = 200) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
 const numeric = value => Number.isFinite(value) && value >= 0 ? value : null;
+
+function sanitizeRetryVariables(event, variables) {
+  if (!variables || typeof variables !== 'object') return null;
+  if (String(event || '').startsWith('contact.') || event === 'admin.test') return null;
+  const out = {};
+  for (const key of RETRY_VAR_KEYS) {
+    if (variables[key] !== undefined) out[key] = variables[key];
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 export class NotificationDeliveryLogger {
   constructor({ file, now = Date.now } = {}) {
@@ -56,7 +67,7 @@ export class NotificationDeliveryLogger {
     return true;
   }
 
-  enqueue({ dedupeKey, event, channel, userId, variables }) {
+  enqueue({ dedupeKey, event, channel, userId, variables, nextAt }) {
     const key = str(dedupeKey, 220);
     if (!key) throw new Error('notification idempotency key required');
     if (this.state.jobs.some(job => job.dedupeKey === key) || this.state.rows.some(row => row.dedupeKey === key)) return { queued: false, duplicate: true };
@@ -65,7 +76,7 @@ export class NotificationDeliveryLogger {
     const job = {
       id, dedupeKey: key, event: str(event, 60), channel: str(channel, 20),
       userId: str(userId, 80), variables: variables && typeof variables === 'object' ? structuredClone(variables) : {},
-      createdAt: this.now(), nextAt: this.now(), attempts: 0, status: 'queued', deliveryId: null,
+      createdAt: this.now(), nextAt: Number.isFinite(nextAt) && nextAt > this.now() ? nextAt : this.now(), attempts: 0, status: 'queued', deliveryId: null,
     };
     this.state.jobs.push(job);
     this.#persist();
@@ -74,17 +85,21 @@ export class NotificationDeliveryLogger {
 
   begin(job, details) {
     const deliveryId = this.#newId();
+    const event = str(details.event || job.event, 60);
+    const retryVariables = sanitizeRetryVariables(event, details.variables || job.variables);
     const row = {
       id: deliveryId,
       dedupeKey: job.dedupeKey,
       userId: str(details.userId || job.userId, 80) || null,
       userName: str(details.userName || '', 80) || null,
-      event: str(details.event || job.event, 60),
+      event,
       channel: str(details.channel || job.channel, 20),
       recipient: str(details.recipient, 254),
       templateId: str(details.templateId || job.event, 80),
       provider: str(details.provider, 40),
       providerMessageId: null,
+      campaignId: str(details.campaignId || job.variables?.campaignId || '', 100) || null,
+      scheduledAt: numeric(job.nextAt),
       requestedAt: this.now(),
       updatedAt: this.now(),
       status: 'pending',
@@ -92,6 +107,7 @@ export class NotificationDeliveryLogger {
       retryCount: Number.isInteger(job.attempts) ? Math.max(0, job.attempts) : 0,
       providerStatus: null,
       deliveredAt: null,
+      ...(retryVariables ? { retryVariables } : {}),
     };
     this.state.rows.push(row);
     this.state.rows = this.state.rows.slice(-MAX_ROWS);
@@ -99,6 +115,16 @@ export class NotificationDeliveryLogger {
     job.deliveryId = deliveryId;
     this.#persist();
     return row;
+  }
+
+  get(id) {
+    const row = this.state.rows.find(x => x.id === id);
+    return row ? structuredClone(row) : null;
+  }
+
+  eligibleForRetry(id) {
+    const row = this.state.rows.find(x => x.id === id);
+    return !!row && row.status === 'failed' && !String(row.event || '').startsWith('contact.') && row.event !== 'admin.test';
   }
 
   updateDelivery(id, patch = {}) {
@@ -145,7 +171,7 @@ export class NotificationDeliveryLogger {
       && (!status || row.status === status)
       && (!q || String(row.userId || '').toLowerCase().includes(q) || String(row.userName || '').toLowerCase().includes(q))
       && (!lo || row.requestedAt >= lo) && (!hi || row.requestedAt <= hi))
-      .slice(-Math.max(1, Math.min(500, Number(limit) || 100))).reverse().map(row => ({ ...row }));
+      .slice(-Math.max(1, Math.min(500, Number(limit) || 100))).reverse().map(({ retryVariables: _rv, ...row }) => ({ ...row }));
   }
 
   summary({ from, to } = {}) {

@@ -9,6 +9,8 @@ import { t, tn } from '../lib/i18n.js'
 import { fmtAgo, changeCount } from '../lib/format.js'
 import { passkeyLogin, passkeyError, webauthnOK } from '../lib/api.js'
 import { MOBILE, shareExport } from '../lib/mobile.js'
+import { isEmbeddedSession } from '../lib/android-embedded-server.js'
+import { androidAuth, androidLogin, initialAndroidServer } from '../lib/android-auth.js'
 import { offlineBuild } from '../lib/build-caps.js'
 import { syncMedia } from '../lib/media-sync.js'
 import { DEMO } from '../lib/demo.js'
@@ -122,6 +124,7 @@ export async function syncNowWithToast() {
 // A phone whose server refuses it, or that an earlier version unpaired: the connect sheet, with
 // the address it had where it still has one. The same account merges what the phone kept.
 export function pairAgain() {
+  if (isEmbeddedSession()) return signInAgain()
   const server = useStore.getState().sync?.server || ''
   ui().openSheet(close => <ConnectSheet close={close} initialUrl={server} again />)
 }
@@ -133,13 +136,32 @@ export function connectServer() {
 // what this browser kept (adoptProfile). On an instance with passwords the sign-in sheet comes
 // first, with the passkey one tap away on it: which of the two this account has is not
 // something this browser can know.
+function androidReauth() {
+  const server = useStore.getState().sync?.server || initialAndroidServer()
+  return androidAuth(server, (session, opts = {}, resolvedBase = server) =>
+    useStore.getState().completeMobileSignIn(resolvedBase, session, askAddDeviceData, opts)
+  )
+}
+
 export function signInAgain() {
+  if (androidLogin || isEmbeddedSession()) {
+    const auth = androidReauth()
+    if (pwOn()) { openPasswordSignIn(() => passkeySignIn(auth), auth); return }
+    return passkeySignIn(auth)
+  }
   if (pwOn()) { openPasswordSignIn(webauthnOK() ? passkeySignIn : undefined); return }
   return passkeySignIn()
 }
-export async function passkeySignIn() {
+export async function passkeySignIn(auth) {
   const st = useStore.getState()
   try {
+    if (auth || androidLogin || isEmbeddedSession()) {
+      const activeAuth = auth || androidReauth()
+      const session = await activeAuth.passkeyLogin()
+      await activeAuth.complete(session)
+      toast(t('Welcome back, {0}', session.user.name))
+      return
+    }
     const u = await passkeyLogin()
     st.setUser(u, { adopt: true })
     await st.adoptProfile(askAddDeviceData)
@@ -250,7 +272,8 @@ export function ServerSyncSection({ children }) {
   useStore(s => s.S)   // the count of waiting changes follows every edit
   useStore(s => s.config)   // whether "Sign in" may offer a password
   const unsynced = useStore(s => s.unsyncedChanges)
-  const online = useOnline()
+  const embedded = MOBILE && isEmbeddedSession()
+  const online = useOnline() || embedded
   const [busy, setBusy] = useState(false)
   // "Last synced: 3 minutes ago" goes stale on an open screen; a re-render now and then keeps it true.
   const [, tick] = useState(0)
@@ -272,13 +295,13 @@ export function ServerSyncSection({ children }) {
   return <Section title={t('Server & sync')}>
     {/* No address: a phone an earlier version unpaired. The status row below already says it is
         not connected; this row only says which server, and there is none to name. */}
-    <Row icon="globe" iconTint="var(--blue)" title={sync.server ? hostOf(sync.server) : t('Server address unknown')}
+    <Row icon={embedded ? 'lock' : 'globe'} iconTint="var(--blue)" title={embedded ? t('On this device') : (sync.server ? hostOf(sync.server) : t('Server address unknown'))}
       subtitle={t('Signed in as {0}', user.name)} />
     <Row icon={view.icon} iconTint={TINT[view.tone]} title={view.line} subtitle={sub} className="sync-status" />
     <Row icon="reset" iconTint="var(--acc)" title={busy ? t('Syncing…') : t('Sync now')} onClick={now} />
-    {MOBILE && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
+    {MOBILE && !embedded && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
       onClick={() => ui().openSheet(close => <CfAccessSheet close={close} server={sync.server || ''} />)} />}
-    {sync.status === 'auth' && (MOBILE
+    {sync.status === 'auth' && (MOBILE && !embedded
       ? <Row icon="qr" iconTint="var(--indigo)" title={t('Pair again')} subtitle={t('Your changes are kept here, and merged into your account once it is paired again.')} accessory="chevron" onClick={pairAgain} />
       : canSignIn() && <Row icon={pwOn() ? 'person' : 'fingerprint'} iconTint="var(--blue)" title={pwOn() ? t('Sign in') : t('Sign in with passkey')} subtitle={t('Your changes are kept here, and merged into your account once you are signed in again.')} accessory="chevron" onClick={signInAgain} />)}
     {/* another account's, kept when this one signed in over a copy that still owed them */}

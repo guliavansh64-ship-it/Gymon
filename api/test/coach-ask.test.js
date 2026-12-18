@@ -89,3 +89,13 @@ test('ask pipeline: the ask rules and schema reach the provider, and an answer c
   assert.match(calls[0].system, /# Task: answer a question/);
   assert.equal(calls[0].schema, SCHEMAS.ask);
 });
+
+test('ask pipeline: fixture provider answers ask jobs cleanly and passes validateAsk', async () => {
+  const { adapterFor } = await import('../coach/adapters/index.js');
+  const fixture = adapterFor('fixture');
+  const payload = payloadLib.build(S, { handle: 'h'.repeat(16), kind: 'ask', note: 'How long should I rest?' });
+  const r = await runPipeline({ adapter: fixture, cfg: {}, kind: 'ask', payload, timeoutMs: 10000 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(typeof r.result.answer, 'string');
+  assert.ok(r.result.answer.length > 0);
+});

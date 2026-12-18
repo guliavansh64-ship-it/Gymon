@@ -1,8 +1,8 @@
 # Run GymOn for free on hardware you already own
 
-This guide is for a **free self-hosted instance**, not a free cloud server: GymOn runs in Docker on a spare computer, NAS or home server. You keep the machine and its data; the project charges nothing. Electricity, an internet connection, storage and a domain can still cost money. Free hosting plans change, so check any provider's current limits before relying on one.
+This guide is for a **free self-hosted instance**, not a paid cloud server: GymOn runs in Docker or directly with Node.js (`DATA_DIR=./data`) on a spare computer, NAS, Termux/Android host, or home server. You keep the machine and its data; the project charges nothing. All features, including password + passkey login (`PASSWORD_LOGIN=1` on by default), Gmail & phone contact saving, free self-serve subscriptions, the **Built-in Free AI Coach**, and the standalone **`/admin` Dashboard**, work without any paid services. Electricity, an internet connection, storage and a domain can still cost money. Free hosting plans change, so check any provider's current limits before relying on one.
 
-For the full explanation of users, backups, updates and configuration, see [SELF_HOSTING.md](SELF_HOSTING.md). This guide focuses on getting a working instance without renting a VM.
+For the full single-stop walkthrough (direct `/admin` links, standalone admin setup, every User Panel URL, Direct Node.js setup, and free public HTTPS platforms), see [SETUP_AND_DEPLOYMENT.md](SETUP_AND_DEPLOYMENT.md). For reverse proxies, subpaths, OIDC, and troubleshooting, see [SELF_HOSTING.md](SELF_HOSTING.md).
 
 ## Choose how people will reach it
 
@@ -23,7 +23,12 @@ docker compose pull
 docker compose up -d
 ```
 
-If this will be a shared instance and you want its first profile to be an admin, set `FIRST_USER_ADMIN=1` in `.env` **before** creating that profile. Then open `http://localhost:8080` on the Docker machine and create the first profile. For an instance that only one computer uses, this is enough; `./data` holds profiles, passkeys and workout data. Back up `./data` before changing machines or reinstalling Docker.
+Prefer **zero Docker** (direct Node.js on Linux, macOS, Termux/Android, or a free VPS)? Set `DATA_DIR=./data` and follow [Method A in SETUP_AND_DEPLOYMENT.md](SETUP_AND_DEPLOYMENT.md#method-a-direct-nodejs-zero-docker).
+
+- **User Panel**: Open `http://localhost:8080/` (or `http://localhost:5173/` in Vite dev) and create a profile with a passkey or password (`PASSWORD_LOGIN=1` is enabled by default).
+- **Standalone Admin Dashboard**: Open `http://localhost:8080/admin` (or `http://localhost:5173/admin` in Vite dev) to create the standalone admin login in `DATA_DIR/admin.json`, or set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (>= 10 characters) in `.env` before starting the server for zero-touch setup.
+
+The Built-in Free AI Coach (`builtin` provider) is active automatically with zero API keys. `./data` holds profiles, passkeys, admin credentials, subscriptions, and workout data. Back up `./data` before changing machines or reinstalling Docker.
 
 ## 2. Give it a stable HTTPS hostname
 
@@ -43,9 +48,9 @@ Then apply the settings:
 docker compose up -d
 ```
 
-Open `https://gym.example.com`, create the owner profile, and test sign-in from a second device. **Choose the hostname before creating passkeys**: WebAuthn binds passkeys to `RP_ID`, and changing it later means everyone must register new passkeys. Do not use `gymon.toolsnetwork.online` unless you control that DNS name and have intentionally pointed it at this instance; it is the project's public website.
+Open `https://gym.example.com/` for the User Panel and `https://gym.example.com/admin` for the Admin Dashboard, create the owner profile, and test sign-in from a second device. **Choose the hostname before creating passkeys**: WebAuthn binds passkeys to `RP_ID`, and changing it later means everyone must register new passkeys. Do not use `gymon.toolsnetwork.online` unless you control that DNS name and have intentionally pointed it at this instance; it is the project's public website.
 
-If friends or family will create accounts, add `INVITE_ONLY=1` after the first profile exists, then run `docker compose up -d` again. This stops strangers from registering if the URL is shared. The optional settings and their effects are documented in [`.env.example`](../.env.example).
+If friends or family will create accounts, add `INVITE_ONLY=1` after creating your admin login at `/admin` (where you generate invite codes under **Access**), then run `docker compose up -d` again. This stops strangers from registering if the URL is shared. The optional settings and their effects are documented in [`.env.example`](../.env.example).
 
 ## 3. Keep your data safe
 

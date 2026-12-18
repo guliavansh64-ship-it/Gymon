@@ -14,12 +14,13 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const mocks = vi.hoisted(() => {
   // `kept` is one array for good: KeptChangesRows re-asks whenever the function changes, and a
   // fresh [] per answer would re-render it forever.
-  const state = { S: null, user: null, sync: null, config: null, webauthn: true, sheets: [], kept: [] }
+  const state = { S: null, user: null, guest: false, sync: null, config: null, webauthn: true, sheets: [], kept: [], navigate: vi.fn() }
+  state.setGuest = vi.fn()
   state.passkeyLogin = vi.fn(async () => ({ id: 'u1', name: 'andi' }))
   state.api = vi.fn(async path => (path === '/api/account/password' ? { set: false, setAt: null, passkeys: 1, name: 'andi', nameTaken: false } : {}))
   state.snapshot = () => ({
-    S: state.S, user: state.user, sync: state.sync, config: state.config, coachLocal: null,
-    update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
+    S: state.S, user: state.user, isGuest: () => state.guest, sync: state.sync, config: state.config, coachLocal: null,
+    update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), setGuest: state.setGuest, pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
     syncNow: vi.fn(), unsyncedChanges: () => ({ owed: false, count: 0 }), keptChanges: async () => state.kept,
     disconnectServer: vi.fn(), signOut: vi.fn(), signOutAll: vi.fn(), adoptProfile: vi.fn(),
   })
@@ -36,7 +37,7 @@ vi.mock('../store/useUI.js', () => {
   useUI.getState = snap
   return { useUI }
 })
-vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }))
 vi.mock('../lib/api.js', () => ({
   api: (...a) => mocks.api(...a), webauthnOK: () => mocks.webauthn, passkeyLogin: (...a) => mocks.passkeyLogin(...a), passkeyRegister: vi.fn(), IS_ANDROID: false,
   passkeyAssertion: vi.fn(), passwordLogin: vi.fn(), passwordRegister: vi.fn(), passwordResetRedeem: vi.fn(),
@@ -69,6 +70,9 @@ const rowByTitle = (el, title) => [...el.querySelectorAll('.lrow')].find(r => r.
 beforeEach(() => {
   mocks.S = { unit: 'kg', restSec: 90, restPauseSec: 15, sound: false, effort: 'none', gifSize: 'full', workouts: [], routines: [], exWeights: {} }
   mocks.user = { id: 'u1', name: 'andi' }
+  mocks.guest = false
+  mocks.setGuest.mockClear()
+  mocks.navigate.mockClear()
   mocks.sync = { status: 'ok', offline: false, pending: false, auth: false, lastError: null, lastSynced: Date.now(), server: null }
   mocks.config = { password_login: true }
   mocks.webauthn = true
@@ -104,7 +108,22 @@ describe('Settings with password sign-in', () => {
 
     mocks.config = null
     const off = mount(<Settings page="account" />)
-    expect(titles(section(off, 'Account'))).toEqual(['Passkeys not supported in this browser.'])
+    expect(titles(section(off, 'Account'))).toEqual(['Create new profile', 'Sign in with password'])
+  })
+
+  it('gives a guest an exit action that returns to sign-in without deleting local data', () => {
+    mocks.user = null
+    mocks.guest = true
+    mocks.sync = null
+    mocks.webauthn = false
+    const page = mount(<Settings page="account" />)
+    const account = section(page, 'Account')
+    const exit = rowByTitle(account, 'Exit guest mode')
+    expect(exit).toBeTruthy()
+    expect(exit.textContent).toContain('Your local data stays on this device.')
+    act(() => exit.click())
+    expect(mocks.setGuest).toHaveBeenCalledWith(false)
+    expect(mocks.navigate).toHaveBeenCalledWith('/login', { replace: true })
   })
 
   // A guest who chose "Continue without account" in a browser that can make passkeys only had

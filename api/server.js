@@ -68,8 +68,13 @@ import { notificationRoutes } from './notifications/routes.js';
 import { ContactVerificationService, contactRoutes } from './notifications/contact-routes.js';
 import { SubscriptionSystem } from './subscriptions/core.js';
 import { subscriptionRoutes } from './subscriptions/routes.js';
-import { buildAdminAnalytics } from './admin/analytics.js';
 import { createAdminDeletionGuard } from './admin/deletion-guard.js';
+import { hasPermission } from './admin/rbac.js';
+import { createAdminSettings, DEFAULT_SETTINGS } from './admin/settings.js';
+import { createAdminCatalogue } from './admin/catalogue.js';
+import { createAdminBackups } from './admin/backups.js';
+import { adminRoutes } from './admin/routes.js';
+import { recordError } from './admin/security.js';
 import { oidcConfig } from './oidc/config.js';
 import { createProvider } from './oidc/provider.js';
 import { oidcRoutes } from './oidc/routes.js';
@@ -78,6 +83,41 @@ const PORT = +(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
 const RP_ID = process.env.RP_ID || 'localhost';
 const ORIGIN = process.env.ORIGIN || 'http://localhost:8080';
+// Android WebView WebAuthn identifies the associated app as android:apk-key-hash:<cert hash>.
+// Keep the official sideload signing key available by default; self-built or Play-signed APKs
+// can add their own app origins with ANDROID_APP_ORIGINS (comma-separated). Android's
+// Credential Manager still verifies the website's Digital Asset Links association.
+const ANDROID_APP_ORIGINS = (process.env.ANDROID_APP_ORIGINS || 'android:apk-key-hash:Uyrwu2Z5gxU2kQdGW3VQbJQL05c7lhsEl78ROqaNaio')
+  .split(',').map(s => s.trim()).filter(s => /^android:apk-key-hash:[A-Za-z0-9_-]{43}$/.test(s));
+// The phone app serves its own assets from Capacitor's local origin, https://localhost (the
+// default androidScheme) or http://localhost on an older scheme. Where Android answers with the
+// app's apk-key-hash the list above covers it; where the WebView keeps its own web origin instead
+// (no Digital Asset Links association, a plain http:// server), that origin is what the ceremony
+// carries and a sign-up made in the app was refused with origin-mismatch. It is the app itself,
+// on the device it runs on, and it only ever works with RP_ID=localhost: a page at
+// https://localhost cannot make a passkey for any other relying party, so a public instance
+// gains nothing from having it here.
+const APP_WEBVIEW_ORIGINS = [
+  'https://localhost',
+  'http://localhost',
+  ...(RP_ID === 'localhost' ? ['http://localhost:3000', 'http://localhost:5173'] : []),
+];
+const PASSKEY_ORIGINS = [...new Set([ORIGIN, ...ANDROID_APP_ORIGINS, ...APP_WEBVIEW_ORIGINS])];
+function expectedPasskeyOrigins(credential) {
+  if (RP_ID !== "localhost") return PASSKEY_ORIGINS;
+  try {
+    const raw = credential?.response?.clientDataJSON;
+    if (typeof raw !== "string" || !raw) return PASSKEY_ORIGINS;
+    const norm = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
+    const parsed = JSON.parse(Buffer.from(norm + pad, "base64").toString("utf8"));
+    const origin = typeof parsed?.origin === "string" ? parsed.origin : "";
+    if (/^https?:\/\/localhost(:\d{1,5})?$/.test(origin) && !PASSKEY_ORIGINS.includes(origin)) {
+      return [...PASSKEY_ORIGINS, origin];
+    }
+  } catch { /* ignore malformed clientDataJSON; SimpleWebAuthn rejects it below */ }
+  return PASSKEY_ORIGINS;
+}
 const RP_NAME = process.env.RP_NAME || 'GymOn';
 // Standalone admin authentication (#separate-admin): admins log in through the dedicated
 // Admin portal (/api/admin/auth/*), never through user-app registration or user-app login.
@@ -92,10 +132,12 @@ function claimFirstAdmin() {
 // out of is still the wrong front door (#42). Default ON, so existing instances are unchanged;
 // the polarity is inverted from INVITE_ONLY because the safe default here is the permissive one.
 const ALLOW_GUEST = !/^(0|false|no|off)$/i.test(process.env.ALLOW_GUEST || '');
-// Name-and-password sign-in next to passkeys (#118). Off by default: it adds a second way into
-// every account that opts in, so an instance has to ask for it. While it is off every password
-// route answers 404 and the app shows none of it; hashes already stored stay where they are.
-const PASSWORD_LOGIN = /^(1|true|yes|on)$/i.test(process.env.PASSWORD_LOGIN || '');
+// Name-and-password sign-in next to passkeys (#118). Enabled by default so plain HTTP
+// self-hosted and browser deployments work without WebAuthn passkeys; set PASSWORD_LOGIN=0/false/no/off/''
+// to disable it. While it is off every password route answers 404; hashes already stored stay where they are.
+const PASSWORD_LOGIN = process.env.PASSWORD_LOGIN === undefined
+  ? true
+  : !/^(0|false|no|off|)$/i.test(process.env.PASSWORD_LOGIN.trim());
 // Trainers, gym leads and studios (docs/TRAINERS.md). Off by default: with it off every
 // /api/sharing, /api/trainer and /api/admin/gyms route answers 404 and the app shows nothing.
 const TRAINERS = /^(1|true|yes|on)$/i.test(process.env.TRAINERS || '');
@@ -233,15 +275,41 @@ const notificationSystem = createNotificationSystem({
   users: () => db.users,
   subscriptions: () => db.productSubscriptions,
   saveDb,
+  // Expiry is a server-side status flip, so it belongs in the audit trail with no request behind
+  // it: the scheduler records which record lapsed and for whom.
+  onExpired: (sub, user) => audit(null, 'subscription.expired', { target: user, msg: `${sub.kind || 'subscription'}:${sub.id}` }),
 });
 const subscriptionSystem = new SubscriptionSystem({
-  db, saveDb, users: () => db.users, notifications: notificationSystem.manager,
+  db, saveDb, dataDir: DATA, secret: SECRET,
+  users: () => db.users, notifications: notificationSystem.manager,
 });
 if (subscriptionDefaultsMissing) saveDb();
 const contactVerification = new ContactVerificationService({
   db, saveDb, secret: SECRET, config: notificationSystem.config,
-  deliveryLogger: notificationSystem.logger, notifications: notificationSystem.manager,
+  deliveryLogger: notificationSystem.logger, notifications: notificationSystem.manager, subscriptions: subscriptionSystem,
 });
+let adminSettings = createAdminSettings({ dataDir: DATA });
+const adminCatalogue = createAdminCatalogue({ dataDir: DATA });
+const adminBackups = createAdminBackups({ dataDir: DATA });
+
+const effectivePasswordLogin = () => PASSWORD_LOGIN && adminSettings.getAll().auth.passwordLoginEnabled !== false;
+const effectiveAllowGuest = () => ALLOW_GUEST && adminSettings.getAll().auth.guestAccessEnabled !== false;
+const effectiveInviteOnly = () => {
+  const v = adminSettings.getAll().auth.inviteOnly;
+  return v !== null ? v : INVITE_ONLY;
+};
+const effectiveRegistrationEnabled = () => adminSettings.getAll().system.registrationEnabled !== false;
+const effectiveMobilePairingEnabled = () => adminSettings.getAll().auth.mobilePairingEnabled !== false;
+const effectiveMinPasswordLength = () => Math.max(MIN_LENGTH, adminSettings.getAll().auth.minPasswordLength || MIN_LENGTH);
+const effectiveMaxPasskeys = () => Math.min(MAX_PASSKEYS, adminSettings.getAll().auth.maxPasskeys || MAX_PASSKEYS);
+const effectiveSessionDays = () => {
+  const s = adminSettings.getAll().auth.sessionDays;
+  return s && s !== DEFAULT_SETTINGS.auth.sessionDays ? s : SESSION_DAYS;
+};
+const effectiveDefaultLang = () => {
+  const l = adminSettings.getAll().localization.defaultLang;
+  return l && l !== DEFAULT_SETTINGS.localization.defaultLang ? l : DEFAULT_LANG;
+};
 
 // How many earlier write ids a document keeps (`_wids`, see PUT /api/data): a device that last
 // synced more writes ago than this merges on its next pull instead of taking the server's copy.
@@ -733,7 +801,7 @@ const sessionVersion = user => user.sv || 0;
 // A fifth field, when present, is when the provider signed this session in (base 36 ms): a
 // sign-in there a few minutes ago counts as proof for a change to a way in (proveOwner).
 function makeSession(user, kind = 'b', at = null) {
-  const exp = Date.now() + SESSION_DAYS * 86400000;
+  const exp = Date.now() + effectiveSessionDays() * 86400000;
   return sign(user.id + ':' + exp + ':' + sessionVersion(user) + ':' + kind + (at ? ':' + Math.floor(at).toString(36) : ''));
 }
 // With the __Host- prefix the *browser* guarantees the cookie is host-only (no Domain attribute
@@ -801,20 +869,34 @@ function readSession(req) {
   return sessionOf(req)?.user || null;
 }
 // Guard for /api/admin/* — accepts only the separate admin portal session cookie (never user-app sessions).
-function requireAdmin(req, res) {
-  const admin = adminAuth.readSession(req);
-  if (admin) return admin;
-  const user = readSession(req);
-  if (user) {
-    audit(req, 'admin.denied', { ok: false, user });
-    json(res, 403, { error: 'admin portal login required' });
+function requireAdmin(req, res, permission = null) {
+  const admin = adminAuth.readSession(req, { ip: clientIp(req), ua: req.headers['user-agent'] || '' });
+  if (!admin) {
+    const user = readSession(req);
+    if (user) {
+      audit(req, 'admin.denied', { ok: false, user });
+      json(res, 403, { error: 'admin portal login required' });
+      return null;
+    }
+    json(res, 401, { error: 'not signed in' });
     return null;
   }
-  json(res, 401, { error: 'not signed in' });
-  return null;
+  if (permission && !hasPermission(admin, permission)) {
+    audit(req, 'admin.denied', { ok: false, user: admin, msg: 'perm:' + permission });
+    json(res, 403, { error: 'insufficient permissions', code: 'forbidden', required: permission });
+    return null;
+  }
+  return admin;
 }
 function requireOwner(req, res) {
-  return requireAdmin(req, res);
+  const admin = requireAdmin(req, res, 'roles.manage');
+  if (!admin) return null;
+  if (!admin.owner && admin.role !== 'super_admin') {
+    audit(req, 'admin.denied', { ok: false, user: admin, msg: 'owner-required' });
+    json(res, 403, { error: 'super admin / owner access required', code: 'forbidden', required: 'roles.manage' });
+    return null;
+  }
+  return admin;
 }
 // SESSION_SAMESITE=strict keeps the session cookie off every request another site starts, top
 // level navigations included. Lax (the default) is what older installs had; the app itself works
@@ -823,10 +905,15 @@ const SAME_SITE = /^strict$/i.test(process.env.SESSION_SAMESITE || '') ? 'Strict
 const adminAuth = createAdminAuth({ dataDir: DATA, secret: SECRET, secure: !!SECURE, sameSite: SAME_SITE, sessionDays: SESSION_DAYS });
 const expireCookie = name => `${name}=; Path=/; Max-Age=0; HttpOnly;${SECURE} SameSite=${SAME_SITE}`;
 function sessionCookie(user, at = null) {
-  const fresh = `${COOKIE}=${makeSession(user, 'c', at)}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly;${SECURE} SameSite=${SAME_SITE}`;
+  const maxAge = effectiveSessionDays() * 86400;
+  const fresh = `${COOKIE}=${makeSession(user, 'c', at)}; Path=/; Max-Age=${maxAge}; HttpOnly;${SECURE} SameSite=${SAME_SITE}`;
   // Signing in also retires any pre-upgrade cookie, so nobody is left carrying an unprefixed one
   // (or a shadowing copy of it) alongside the new session.
   return COOKIE === LEGACY_COOKIE ? [fresh] : [fresh, expireCookie(LEGACY_COOKIE)];
+}
+function sendSignIn(req, res, user) {
+  if (req.mobileSignIn) return json(res, 200, { token: makeSession(user), user: publicUser(user) });
+  json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
 }
 const clearCookie = COOKIE === LEGACY_COOKIE
   ? [expireCookie(LEGACY_COOKIE)]
@@ -865,7 +952,11 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 // Authorization header is the only credential the route reads, and no browser attaches one.
 // The connector's OAuth registration and token exchange (oauth.js) are called by the assistant's
 // own server: the code and verifier in the body are the credential, and no cookie is read.
-const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'POST /api/watch/redeem', 'POST /api/watch/box', 'POST /api/oidc/app/redeem', 'PUT /api/token/data']);
+// The phone's mobile password endpoints (POST /api/mobile/login/password and
+// POST /api/mobile/register/password) are also exempt for the mobile WebView origin: credentials
+// are in the JSON body, and the response returns { token, user } in the body with no Set-Cookie
+// header (cross-site forms/no-cors fetches cannot read the response body or set a cookie).
+const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'POST /api/watch/redeem', 'POST /api/watch/box', 'POST /api/oidc/app/redeem', 'PUT /api/token/data', 'POST /api/mobile/login/password', 'POST /api/mobile/register/password', 'POST /api/subscription/webhook/{provider}']);
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -882,7 +973,7 @@ const SIGN_IN_ROUTES = new Set([
 // A verify error as the answer's body: a passkey made at an address that is not ORIGIN/RP_ID gets
 // the same `code` as the origin check's 403, so the app explains both alike.
 const verifyAnswer = e => ({
-  error: verifyError(e, { rpId: RP_ID, origin: ORIGIN }),
+  error: verifyError(e, { rpId: RP_ID, origin: PASSKEY_ORIGINS }),
   ...(isMisconfigured(e) ? { code: 'origin-mismatch', expected: ORIGIN } : {})
 });
 const originsMatch = (a, b) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
@@ -895,6 +986,7 @@ function bearerAuthenticates(req) {
 }
 function csrfOk(req, key) {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  if (req.mobileSignIn) return true;
   if (CSRF_EXEMPT.has(key)) return true;
   // The paired mobile app authenticates with a Bearer token. A browser never attaches one on its
   // own, so there is no ambient authority for a hostile page to borrow and no origin to check.
@@ -917,7 +1009,9 @@ function csrfOk(req, key) {
   // Browsers put an Origin on every state-changing request and a page cannot suppress it, so the
   // forgery this exists to stop always carries one.
   if (!origin) return true;
-  return originsMatch(origin, ORIGIN);
+  // The phone app's own requests can carry its WebView origin (see APP_WEBVIEW_ORIGINS): the app
+  // talking to its server, exactly the case this check exists to allow.
+  return originsMatch(origin, ORIGIN) || APP_WEBVIEW_ORIGINS.some(o => originsMatch(o, origin));
 }
 
 /* ---------- challenge store (in-memory, 5 min TTL) ---------- */
@@ -947,10 +1041,9 @@ function takeChallenge(cid) {
 }
 setInterval(() => { for (const [k, v] of challenges) if (v.exp < Date.now()) challenges.delete(k); }, 60000).unref();
 
-// ---------- device pairing (mobile app "connect to my server", no WebAuthn ceremony) ----------
-// A passkey ceremony can't run inside the app's WebView (its origin never matches RP_ID), so the
-// app authenticates by redeeming a short code minted from an already signed-in browser tab —
-// same 5-min-TTL/one-shot shape as the WebAuthn challenge store above.
+// ---------- device pairing (fallback for unsupported WebAuthn WebViews) ----------------------
+// Android WebView can use passkeys when the app's signing key is associated with RP_ID. Pairing
+// remains the cross-platform fallback: redeem a short code minted from a signed-in browser tab.
 const pairings = new Map(); // code -> {uid, exp}
 const PAIR_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I — read off a screen
 function makePairCode() {
@@ -983,6 +1076,16 @@ function watchLinkFor(req) {
 
 /* ---------- helpers ---------- */
 function json(res, code, obj, extraHeaders) {
+  if (code >= 500 && !res._errRecorded && obj?.code !== 'maintenance' && res._errCtx) {
+    res._errRecorded = true;
+    recordError({
+      route: res._errCtx.route,
+      method: res._errCtx.method,
+      status: code,
+      code: obj?.code || null,
+      message: obj?.error || `HTTP ${code}`,
+    });
+  }
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(extraHeaders || {}) });
   res.end(body);
@@ -1049,8 +1152,9 @@ function readBody(req, { gzip = false } = {}) {
           return reject(new HttpError(415, 'content-encoding must be gzip or none'));
         }
       }
+      req.rawBody = raw.toString('utf8');
       let body;
-      try { body = JSON.parse(raw.toString('utf8')); }
+      try { body = JSON.parse(req.rawBody); }
       catch { return reject(new HttpError(400, 'invalid json')); }
       // Every handler reads fields off the result, so a JSON `null`, string, number or array is
       // as much a client mistake as unparseable text — refused once here rather than dereferenced
@@ -1125,6 +1229,8 @@ let auditCount = 0;
 // one source from another, not enough to point at a person.
 function clientIp(req) {
   if (AUDIT_IP === 'off') return null;
+  // Server-side events (a subscription lapsing in the scheduler) have no request behind them.
+  if (!req) return null;
   const raw = String(req.headers['cf-connecting-ip'] || '').trim()
     || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
     || String(req.headers['x-real-ip'] || '').trim()
@@ -1243,6 +1349,7 @@ setInterval(() => { AUTH_BURST.sweep(); ADDR_FAILS.sweep(); ACCOUNT_FAILS.sweep(
 const THROTTLED = {
   'POST /api/login/password': 'password', 'POST /api/login/password-reset': 'password',
   'POST /api/register/password': 'signup',
+  'POST /api/mobile/login/password': 'password', 'POST /api/mobile/register/password': 'signup',
   'POST /api/account/password': 'password', 'DELETE /api/account/password': null,
   // Setting an e-mail only spends the budget and asks the address's e-mail pause; an address
   // already in use counts against it (see POST /api/account/email).
@@ -1409,7 +1516,7 @@ const hasPassword = u => !!(u && u.pw && typeof u.pw.h === 'string');
 // A password that counts for anything: one the instance still lets people sign in with. With
 // PASSWORD_LOGIN off, a password kept from when it was on neither signs in nor proves anything
 // (proveOwner), and does not keep a profile's last passkey in place.
-const passwordWayIn = u => PASSWORD_LOGIN && hasPassword(u);
+const passwordWayIn = u => effectivePasswordLogin() && hasPassword(u);
 const passwordHolder = k => db.users.find(u => hasPassword(u) && nameKey(u.name) === k) || null;
 const holdsName = u => hasPassword(u) || !!(u.pwReset && u.pwReset.exp > Date.now());
 // An e-mail is a second name to sign in with (see "e-mail as a sign-in name" below), so a name
@@ -1478,7 +1585,17 @@ const POLICY_ERRORS = {
   'too-long': `the password can have at most ${MAX_LENGTH} characters`,
   'too-common': 'this password is too easy to guess'
 };
-const policyError = (res, problem) => json(res, 400, { error: POLICY_ERRORS[problem], code: problem });
+function userPasswordProblem(pw, name) {
+  const problem = passwordProblem(pw, name);
+  if (problem) return problem;
+  if (passwordLength(pw) < effectiveMinPasswordLength()) return 'too-short';
+  return null;
+}
+const policyError = (res, problem) => {
+  const minLen = effectiveMinPasswordLength();
+  const error = problem === 'too-short' ? `the password needs at least ${minLen} characters` : POLICY_ERRORS[problem];
+  return json(res, 400, { error, code: problem });
+};
 const WRONG = { error: 'wrong name or password', code: 'bad-credentials' };
 
 // A new password ends every other session of the account, the way "sign out everywhere" does,
@@ -1504,7 +1621,7 @@ async function passkeyStepUp(user, body) {
   if (!cred) return false;
   try {
     const v = await verifyAuthenticationResponse({
-      response: body.credential, expectedChallenge: c.challenge, expectedOrigin: ORIGIN, expectedRPID: RP_ID,
+      response: body.credential, expectedChallenge: c.challenge, expectedOrigin: expectedPasskeyOrigins(body.credential), expectedRPID: RP_ID,
       requireUserVerification: false,
       credential: { id: cred.id, publicKey: b64uToBuf(cred.publicKey), counter: cred.counter, transports: cred.transports }
     });
@@ -1628,6 +1745,7 @@ function removeAccount(u) {
   db.productSubscriptions = (db.productSubscriptions || []).filter(x => x.userId !== u.id);
   db.productPayments = (db.productPayments || []).filter(x => x.userId !== u.id);
   try { notificationSystem.logger.removeUser(u.id); } catch (e) { console.error('notifications: could not remove records of', u.id, e.message); }
+  try { notificationSystem.inApp?.removeUser(u.id); } catch (e) { console.error('in-app notifications: could not remove records of', u.id, e.message); }
   dropDeviceLinks(db, u.id);
   dropWatchLinks(db, u.id);
   dropWatchCodes(watchCodes, u.id);
@@ -1655,7 +1773,8 @@ function removeAccount(u) {
 }
 
 const passwordRoutes = {
-  'POST /api/login/password': async (req, res) => {
+  'POST /api/login/password': async (req, res, { mobile = false } = {}) => {
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
     const body = await readBody(req);
     const target = loginTarget(body);
     const pw = typeof body.password === 'string' ? body.password : '';
@@ -1694,25 +1813,35 @@ const passwordRoutes = {
       // The same question again: the password may have changed while the new hash was made.
       if (!still()) return json(res, 401, WRONG);
     }
+    user.lastLoginAt = Date.now();
+    user.lastLoginMethod = mobile ? 'mobile-password' : 'password';
+    saveDb();
     audit(req, 'auth.password.ok', { user });
+    if (mobile) return json(res, 200, { token: makeSession(user), user: publicUser(user) });
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   },
 
+  // Mobile app password sign-in (Capacitor WebView): CSRF-exempt, returns bearer token, never sets a cookie.
+  'POST /api/mobile/login/password': async (req, res) => passwordRoutes['POST /api/login/password'](req, res, { mobile: true }),
+
   // For browsers that cannot make a passkey at all: plain http on a LAN address, some Firefox
   // setups. Same invite rules as /api/register/*, checked again and burned after the hash.
-  'POST /api/register/password': async (req, res) => {
+  'POST /api/register/password': async (req, res, { mobile = false } = {}) => {
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
+    if (!effectiveRegistrationEnabled()) return json(res, 403, { error: 'new account registration is disabled', code: 'registration-disabled' });
     const body = await readBody(req);
     const name = text(body.name).trim().slice(0, 40);
     if (!name) return json(res, 400, { error: 'name required', code: 'missing' });
     const code = text(body.code).trim().toUpperCase();
     const invite = () => db.invites.find(i => i.code === code && !i.usedBy && !i.revoked);
-    if (INVITE_ONLY && addressPaused(req, res, 'signup')) return;
-    if (INVITE_ONLY && !invite()) {
+    const inviteOnly = effectiveInviteOnly();
+    if (inviteOnly && addressPaused(req, res, 'signup')) return;
+    if (inviteOnly && !invite()) {
       audit(req, 'auth.register.denied', { ok: false, name, msg: 'invite-rejected' });
       strikeAddress(req, 'signup');
       return json(res, 403, { error: 'a valid invite code is required', code: 'invite' });
     }
-    const problem = passwordProblem(body.password, name);
+    const problem = userPasswordProblem(body.password, name);
     if (problem) return policyError(res, problem);
     const taken = () => json(res, 409, { error: 'another profile already signs in with this name', code: 'name-taken' });
     // A name is also matched against every sign-in e-mail (nameTaken), so a name that is an
@@ -1737,7 +1866,7 @@ const passwordRoutes = {
     if (email && addressPaused(req, res, 'email')) return;
     const h = await hashPassword(body.password);
     let inv = null;
-    if (INVITE_ONLY) {
+    if (effectiveInviteOnly()) {
       inv = invite();
       if (!inv) {
         audit(req, 'auth.register.fail', { ok: false, name, msg: 'invite-invalid' });
@@ -1752,17 +1881,26 @@ const passwordRoutes = {
     // No await from here to the push: nothing can take the address between this check and it.
     if (email && emailTaken(email)) return emailRefused();
     const created = new Date().toISOString();
-    const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, ...(email ? { email } : {}) };
+    const user = {
+      id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created },
+      lastLoginAt: Date.now(), lastLoginMethod: mobile ? 'mobile-password' : 'password',
+      ...(email ? { email } : {}),
+    };
     if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = created; }
     claimFirstAdmin(req, user);
     db.users.push(user);
     saveDb();
     audit(req, 'auth.register.ok', { user, msg: inv ? inv.code + ' · password' : 'password' });
+    if (mobile) return json(res, 200, { token: makeSession(user), user: publicUser(user) });
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   },
 
+  // Mobile app password registration (Capacitor WebView): CSRF-exempt, returns bearer token, never sets a cookie.
+  'POST /api/mobile/register/password': async (req, res) => passwordRoutes['POST /api/register/password'](req, res, { mobile: true }),
+
   // What Settings shows: whether a password is set, and whether it could be removed.
   'GET /api/account/password': async (req, res) => {
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     json(res, 200, {
@@ -1776,11 +1914,12 @@ const passwordRoutes = {
   // Set or change. Proof first: the current password when there is one, or a passkey assertion
   // made for this request (which is also how a forgotten password is replaced by its owner).
   'POST /api/account/password': async (req, res) => {
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
     const s = sessionOf(req);
     if (!s) return json(res, 401, { error: 'not signed in' });
     const { user } = s;
     const body = await readBody(req);
-    const problem = passwordProblem(body.next, user.name);
+    const problem = userPasswordProblem(body.next, user.name);
     if (problem) return policyError(res, problem);
     const taken = () => json(res, 409, { error: 'another profile already signs in with this name', code: 'name-taken' });
     if (nameTaken(user.name, user.id)) return taken();
@@ -1808,6 +1947,7 @@ const passwordRoutes = {
   // refusal the profile's state already decides spends no passkey prompt and no password check.
   // Existing sessions are left alone; "sign out everywhere" ends them.
   'DELETE /api/account/password': async (req, res) => {
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     const body = await readBody(req);
@@ -1880,7 +2020,8 @@ const passwordRoutes = {
   // shown once and stored only as a hash. Admin accounts are refused, as they are by disable —
   // one admin must not be able to take over another's login.
   'POST /api/admin/user/password-reset': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
+    const admin = requireAdmin(req, res, 'users.write'); if (!admin) return;
     const body = await readBody(req);
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
@@ -1899,6 +2040,7 @@ const passwordRoutes = {
   },
 
   'POST /api/login/password-reset': async (req, res) => {
+    if (!effectivePasswordLogin()) return json(res, 404, { error: 'not found' });
     const body = await readBody(req);
     // The name or the e-mail, in the same fields sign-in takes them (loginTarget).
     const k = nameKey(text(body.identifier ?? body.name ?? body.email).slice(0, 300));
@@ -1923,7 +2065,7 @@ const passwordRoutes = {
     }
     if (oidcOnlyRefused(res, user)) return;
     // The code is good and stays good until a password is actually set with it.
-    const problem = passwordProblem(body.next, user.name);
+    const problem = userPasswordProblem(body.next, user.name);
     if (problem) return policyError(res, problem);
     if (nameTaken(user.name, user.id)) return taken();
     const h = await hashPassword(body.next);
@@ -1931,10 +2073,12 @@ const passwordRoutes = {
     if (find() !== user) return invalid();
     if (nameTaken(user.name, user.id)) return taken();
     setPassword(user, h);
+    user.lastLoginAt = Date.now();
+    user.lastLoginMethod = 'password-reset';
     ACCOUNT_FAILS.clear(acctKey(user));
     saveDb();
     audit(req, 'auth.password.reset', { user });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendSignIn(req, res, user);
   }
 };
 
@@ -2008,7 +2152,7 @@ async function newPasskey(req, res, c, body, ev, user) {
   let verification;
   try {
     verification = await verifyRegistrationResponse({
-      response: body.credential, expectedChallenge: c.challenge, expectedOrigin: ORIGIN, expectedRPID: RP_ID,
+      response: body.credential, expectedChallenge: c.challenge, expectedOrigin: expectedPasskeyOrigins(body.credential), expectedRPID: RP_ID,
       requireUserVerification: false
     });
   } catch (e) {
@@ -2048,7 +2192,8 @@ const passkeyRoutes = {
     const user = readSession(req);
     if (!user) return notSignedIn(res);
     const body = await readBody(req);
-    if (passkeyCount(user) >= MAX_PASSKEYS) return json(res, 409, LIMIT);
+    const maxPk = effectiveMaxPasskeys();
+    if (passkeyCount(user) >= maxPk) return json(res, 409, { error: `a profile can have at most ${maxPk} passkeys`, code: 'passkey-limit' });
     const proof = await proveOwner(req, res, user, body, 'passkey-add');
     if (!proof) return;
     // Awaited: a sign-out everywhere, a disable or an admin reset may have ended this session.
@@ -2124,7 +2269,8 @@ const passkeyRoutes = {
     const user = readSession(req);
     if (!user) return notSignedIn(res);
     const body = await readBody(req);
-    if (passkeyCount(user) >= MAX_PASSKEYS) return json(res, 409, LIMIT);
+    const maxPk = effectiveMaxPasskeys();
+    if (passkeyCount(user) >= maxPk) return json(res, 409, { error: `a profile can have at most ${maxPk} passkeys`, code: 'passkey-limit' });
     const proof = await proveOwner(req, res, user, body, 'device-link');
     if (!proof) return;
     if (readSession(req) !== user) return notSignedIn(res);
@@ -2159,10 +2305,10 @@ const passkeyRoutes = {
     }
     // A recovery code still works on a profile full of passkeys: the oldest unused one makes room
     // (verify below). The lost devices' passkeys are what fill it.
-    if (link.kind !== 'recovery' && passkeyCount(user) >= MAX_PASSKEYS) return json(res, 409, LIMIT);
+    if (link.kind !== 'recovery' && passkeyCount(user) >= effectiveMaxPasskeys()) return json(res, 409, LIMIT);
     const options = await moreOptions(user);
     const cid = putChallenge({ challenge: options.challenge, uid: user.id, kind: 'link', lh: link.h });
-    json(res, 200, { cid, options, id: user.id, name: user.name, ...(link.kind === 'recovery' ? { recovery: true } : {}) });
+    json(res, 200, { cid, options, id: user.id, name: user.name, ...(req.mobileSignIn ? { mobileSession: true } : {}), ...(link.kind === 'recovery' ? { recovery: true } : {}) });
   },
 
   // Step two: the new passkey is stored, the code is burned, and this device is signed in by the
@@ -2197,7 +2343,7 @@ const passkeyRoutes = {
     const recovery = link.kind === 'recovery';
     // Recovery on a full profile: the passkey used longest ago goes, to make room for this one.
     let dropped = null;
-    if (recovery && passkeyCount(user) >= MAX_PASSKEYS) {
+    if (recovery && passkeyCount(user) >= effectiveMaxPasskeys()) {
       const oldest = listPasskeys(db, user.id).slice().sort((a, b) => String(a.lastUsed || a.created || '').localeCompare(String(b.lastUsed || b.created || '')))[0];
       if (oldest && !removePasskeyRecord(db, user.id, oldest.id, 1).error) dropped = oldest;
     }
@@ -2207,10 +2353,12 @@ const passkeyRoutes = {
       return json(res, 409, { error: added.error, code: added.code });
     }
     added.row.lastUsed = added.row.created;
+    user.lastLoginAt = Date.now();
+    user.lastLoginMethod = recovery ? 'recovery' : 'device-link';
     burnDeviceLink(db, link);
     saveDb();
     audit(req, recovery ? 'auth.recovery.ok' : 'auth.link.ok', { user, msg: [added.row.name, dropped && `replaced ${dropped.name || 'a passkey'}`].filter(Boolean).join(', ') || null });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendSignIn(req, res, user);
   }
 };
 
@@ -2363,7 +2511,7 @@ const mediaRoutes = {
 // and the blocklist (removed files plus every built-in catalogue file, by hash).
 const libStore = createLibraryStore({ dir: path.join(DATA, 'shared') });
 const library = libraryRoutes({
-  json, readBody, readSession, readAdminSession: req => adminAuth.readSession(req), requireAdmin, isAdmin, audit, saveDb, origin: ORIGIN,
+  json, readBody, readSession, readAdminSession: req => adminAuth.readSession(req, { ip: clientIp(req), ua: req.headers['user-agent'] || '' }), requireAdmin, isAdmin, audit, saveDb, origin: ORIGIN,
   userById: id => db.users.find(u => u.id === id) || null,
   perms, budgets, log: shareLog, media: MEDIA, store: libStore, cfg: LIBRARY, sendFile: sendMediaFile
 });
@@ -2425,8 +2573,12 @@ setInterval(() => OIDC_BURST.sweep(), 60000).unref();
 if (OIDC.enabled) {
   oidcApi = oidcRoutes({
     cfg: OIDC, provider: createProvider(OIDC), secure: !!SECURE,
-    json, readBody, readSession, sessionOf, audit, auditFail, saveDb, publicUser, requireAdmin,
-    db: () => db, sessionCookie, makeSession, claimFirstAdmin, isAdmin, nameTaken, normalizeEmail,
+    json, readBody, readSession, sessionOf, audit, auditFail, saveDb, publicUser,
+    requireAdmin: (req, res) => requireAdmin(req, res, 'auth.manage'),
+    db: () => db,
+    sessionCookie: (u, at) => { u.lastLoginAt = Date.now(); u.lastLoginMethod = 'oidc'; return sessionCookie(u, at); },
+    makeSession: (u, kind, at) => { u.lastLoginAt = Date.now(); u.lastLoginMethod = 'oidc'; saveDb(); return makeSession(u, kind, at); },
+    claimFirstAdmin, isAdmin, nameTaken, normalizeEmail,
     inviteOnly: INVITE_ONLY, proveOwner, otherWaysIn: u => passkeyCount(u) + (passwordWayIn(u) ? 1 : 0),
     cookieValues,
     syncRoles: TRAINERS ? (uid, roles) => org.syncClaimRoles(uid, roles) : null,
@@ -2441,7 +2593,7 @@ const oidcOnlyRefused = (res, user) => {
   json(res, 403, { error: `sign in with ${OIDC.label} instead`, code: 'oidc-only' });
   return true;
 };
-const OIDC_ONLY_SIGNUPS = new Set(['POST /api/register/options', 'POST /api/register/verify', 'POST /api/register/password']);
+const OIDC_ONLY_SIGNUPS = new Set(['POST /api/register/options', 'POST /api/register/verify', 'POST /api/register/password', 'POST /api/mobile/register/password']);
 // Offers to stay with a trainer privately run out after 30 days even if nobody opens the app.
 if (TRAINERS) { const offerSweep = setInterval(() => { try { org.expireOffers(); } catch (e) { console.error('org offers', e.message); } }, 3600000); offerSweep.unref?.(); }
 
@@ -2620,53 +2772,30 @@ const routes = {
   // single flag every piece of Coach UI hangs off, so an unconfigured instance is byte-for-byte
   // the app it was before the feature existed.
   'GET /api/config': async (req, res) => {
-    // The Coach block names the provider this instance is wired to — the same fact
-    // /api/coach/disclosure refuses to hand out without a session, and for the same reason: on an
-    // invite-only instance, which model this box talks to is nobody's business who has not been
-    // let in. The two flags above it are what the login screen and the pre-login boot read
-    // (invite code field, "continue without account"), so those stay public.
-    //
-    // Every Coach consumer on the client side already requires a signed-in user before it looks
-    // at this block (lib/coach.js coachAvailable), so nothing that could render loses anything.
-    //
-    // A signed-in caller always gets the key, even on an instance with no Coach, where it is
-    // null. The client caches this answer for the page load and has to know whether the copy it
-    // holds was made for a session: without the key it cannot tell "no Coach here" from "you
-    // were not signed in when you asked", and would re-ask on every sign-in on every instance
-    // that has no Coach. The key's absence is that answer.
+    const sessUser = readSession(req);
+    const passwordLogin = effectivePasswordLogin();
+    const allowGuest = effectiveAllowGuest();
+    const inviteOnly = effectiveInviteOnly();
+    const defaultLang = effectiveDefaultLang();
+    const siteCfg = adminSettings.publicSiteConfig({
+      passwordLoginEnabled: PASSWORD_LOGIN,
+      guestAccessEnabled: ALLOW_GUEST,
+      inviteOnly: INVITE_ONLY,
+    });
     json(res, 200, {
-      invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST,
-      // Whether this request came with a session GET /api/me would accept (the same check). The
-      // cookie is HttpOnly, so the app cannot look for itself: a guest's every start asked
-      // /api/me only to be told 401, which browsers print in the console as an error. With a
-      // `false` here the app does not ask. /api/me itself answers 401 as it always did: paired
-      // phones, older apps and scripts read that status.
-      signed_in: !!readSession(req),
-      // Only when on, so an instance without passwords answers exactly as it did before (#118).
-      ...(PASSWORD_LOGIN ? { password_login: true } : {}),
-      // Scoped tokens (Settings → API tokens), and whether /mcp is served beside the app: for a
-      // signed-in profile only, which is who can make one, so a stranger's answer stays as it was.
-      // PUT /api/data takes a gzipped body (readBody, #1489). For a session only, which is who
-      // pushes; an older server leaves it out and the app sends the body plain, as it always did.
-      ...(readSession(req) ? { gzip_body: true } : {}),
-      ...(API_TOKENS && readSession(req) ? { api_tokens: true, ...(MCP_ON ? { mcp: true } : {}) } : {}),
-      // Public like the flags above: the sign-in screen draws its provider button from it.
+      invite_only: inviteOnly, allow_guest: allowGuest,
+      signed_in: !!sessUser,
+      ...(passwordLogin ? { password_login: true } : {}),
+      ...(sessUser ? { gzip_body: true } : {}),
+      ...(API_TOKENS && sessUser ? { api_tokens: true, ...(MCP_ON ? { mcp: true } : {}) } : {}),
       ...(oidcApi ? { oidc: { label: OIDC.label, ...(OIDC.only ? { only: true } : {}) } } : {}),
-      // Public: the sign-in screen is the first thing that reads it.
-      ...(DEFAULT_LANG ? { default_lang: DEFAULT_LANG } : {}),
-      // Public like the two flags above: the caps are not a secret, and the absence of the
-      // block is how the app knows this server does not take photos and videos at all.
+      ...(defaultLang ? { default_lang: defaultLang } : {}),
       ...(MEDIA_ON ? { media: mediaConfig(MEDIA_LIMITS) } : {}),
-      ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
-      // The community library: only to a session and only with LIBRARY=on.
-      ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
-      // Which integrations this server offers (only to a session, like the Coach block). Absent
-      // with INTEGRATIONS unset, which is how the app knows to show the server cards as off.
-      ...(readSession(req) && integrations.publicConfig() ? { integrations: integrations.publicConfig() } : {}),
-      // Trainers and studios (docs/TRAINERS.md): only to a session and only when on, so the app
-      // shows no trace of the feature anywhere else.
-      // `roles` decides whether the app shows the trainer dashboard; every route checks again anyway.
-      ...(TRAINERS && readSession(req) ? { trainers: { on: true, leadAccess: org.leadMode, roles: trainerRolesOf(readSession(req).id) } } : {})
+      ...(sessUser ? { coach: coachConfig.publicConfig() } : {}),
+      ...(LIBRARY.on && sessUser ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
+      ...(sessUser && integrations.publicConfig() ? { integrations: integrations.publicConfig() } : {}),
+      ...(TRAINERS && sessUser ? { trainers: { on: true, leadAccess: org.leadMode, roles: trainerRolesOf(sessUser.id) } } : {}),
+      ...(Object.keys(siteCfg).length ? { site: siteCfg } : {}),
     });
   },
 
@@ -2686,11 +2815,12 @@ const routes = {
   },
 
   'POST /api/register/options': async (req, res) => {
+    if (!effectiveRegistrationEnabled()) return json(res, 403, { error: 'new account registration is disabled', code: 'registration-disabled' });
     const body = await readBody(req);
     const name = text(body.name).trim().slice(0, 40);
     if (!name) return json(res, 400, { error: 'name required' });
     const code = text(body.code).trim().toUpperCase();
-    if (INVITE_ONLY && !db.invites.some(i => i.code === code && !i.usedBy && !i.revoked)) {
+    if (effectiveInviteOnly() && !db.invites.some(i => i.code === code && !i.usedBy && !i.revoked)) {
       // The rejected code itself is never recorded — a near-miss guess in the log is a liability.
       audit(req, 'auth.register.denied', { ok: false, name, msg: 'invite-rejected' });
       return json(res, 403, { error: 'a valid invite code is required', code: 'invite' });
@@ -2704,10 +2834,11 @@ const routes = {
       excludeCredentials: []
     });
     const cid = putChallenge({ kind: 'register', challenge: options.challenge, name, uid, code });
-    json(res, 200, { cid, options });
+    json(res, 200, { cid, options, ...(req.mobileSignIn ? { mobileSession: true } : {}) });
   },
 
   'POST /api/register/verify': async (req, res) => {
+    if (!effectiveRegistrationEnabled()) return json(res, 403, { error: 'new account registration is disabled', code: 'registration-disabled' });
     const body = await readBody(req);
     const c = takeChallenge(body.cid);
     if (!c || c.kind !== 'register' || !c.uid) {
@@ -2719,7 +2850,7 @@ const routes = {
       verification = await verifyRegistrationResponse({
         response: body.credential,
         expectedChallenge: c.challenge,
-        expectedOrigin: ORIGIN,
+        expectedOrigin: expectedPasskeyOrigins(body.credential),
         expectedRPID: RP_ID,
         requireUserVerification: false
       });
@@ -2739,14 +2870,17 @@ const routes = {
     }
     // Re-check the invite at the last moment (it may have been used/revoked since options), then burn it.
     let invite = null;
-    if (INVITE_ONLY) {
+    if (effectiveInviteOnly()) {
       invite = db.invites.find(i => i.code === c.code && !i.usedBy && !i.revoked);
       if (!invite) {
         audit(req, 'auth.register.fail', { ok: false, name: c.name, msg: 'invite-invalid' });
         return json(res, 403, { error: 'invite code is no longer valid, ask for a new one', code: 'invite' });
       }
     }
-    const user = { id: c.uid, name: c.name, created: new Date().toISOString() };
+    const user = {
+      id: c.uid, name: c.name, created: new Date().toISOString(),
+      lastLoginAt: Date.now(), lastLoginMethod: 'passkey',
+    };
     if (invite) { user.invitedBy = invite.code; invite.usedBy = user.id; invite.usedAt = user.created; }
     claimFirstAdmin(req, user);
     db.users.push(user);
@@ -2760,7 +2894,7 @@ const routes = {
     });
     saveDb();
     audit(req, 'auth.register.ok', { user, msg: invite ? invite.code : null });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendSignIn(req, res, user);
   },
 
   'POST /api/login/options': async (req, res) => {
@@ -2768,7 +2902,7 @@ const routes = {
       rpID: RP_ID, userVerification: 'preferred', allowCredentials: []
     });
     const cid = putChallenge({ kind: 'login', challenge: options.challenge });
-    json(res, 200, { cid, options });
+    json(res, 200, { cid, options, ...(req.mobileSignIn ? { mobileSession: true } : {}) });
   },
 
   'POST /api/login/verify': async (req, res) => {
@@ -2791,7 +2925,7 @@ const routes = {
       verification = await verifyAuthenticationResponse({
         response: body.credential,
         expectedChallenge: c.challenge,
-        expectedOrigin: ORIGIN,
+        expectedOrigin: expectedPasskeyOrigins(body.credential),
         expectedRPID: RP_ID,
         requireUserVerification: false,
         credential: {
@@ -2811,19 +2945,23 @@ const routes = {
     }
     cred.counter = verification.authenticationInfo.newCounter;
     cred.lastUsed = new Date().toISOString();
-    saveDb();
     const user = db.users.find(u => u.id === cred.userId);
     if (!user) {
+      saveDb();
       audit(req, 'auth.login.fail', { ok: false, uid: cred.userId, msg: 'user-missing' });
       return json(res, 500, { error: 'user missing' });
     }
     if (user.disabled) {
+      saveDb();
       audit(req, 'auth.login.fail', { ok: false, user, msg: 'account-disabled' });
       return json(res, 403, { error: 'this account has been disabled', code: 'disabled' });
     }
-    if (oidcOnlyRefused(res, user)) return audit(req, 'auth.login.fail', { ok: false, user, msg: 'oidc-only' });
+    if (oidcOnlyRefused(res, user)) { saveDb(); return audit(req, 'auth.login.fail', { ok: false, user, msg: 'oidc-only' }); }
+    user.lastLoginAt = Date.now();
+    user.lastLoginMethod = 'passkey';
+    saveDb();
     audit(req, 'auth.login.ok', { user });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendSignIn(req, res, user);
   },
 
   // Reads the session purely so the sign-out can be recorded; the cookie is cleared either way.
@@ -2907,6 +3045,7 @@ const routes = {
   // may be a cookie someone walked off with, and minting a phone token is how that cookie would
   // stop having to expire.
   'POST /api/pair/create': async (req, res) => {
+    if (!effectiveMobilePairingEnabled()) return json(res, 403, { error: 'mobile pairing is disabled by administrator', code: 'pairing-disabled' });
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     const body = await readBody(req);
@@ -2927,6 +3066,7 @@ const routes = {
   // Called from the mobile app itself with the code shown in the browser. No session required —
   // the code IS the credential, one-shot and 5-minute-lived like a WebAuthn challenge.
   'POST /api/pair/redeem': async (req, res) => {
+    if (!effectiveMobilePairingEnabled()) return json(res, 403, { error: 'mobile pairing is disabled by administrator', code: 'pairing-disabled' });
     const body = await readBody(req);
     const code = text(body.code).trim().toUpperCase();
     const p = pairings.get(code);
@@ -2940,6 +3080,9 @@ const routes = {
       audit(req, 'auth.pair.fail', { ok: false, uid: p.uid, msg: 'user-unavailable' });
       return json(res, 400, { error: 'invalid or expired code', code: 'pair-invalid' });
     }
+    user.lastLoginAt = Date.now();
+    user.lastLoginMethod = 'pairing';
+    saveDb();
     audit(req, 'auth.pair.ok', { user });
     json(res, 200, { token: makeSession(user), user: publicUser(user) });
   },
@@ -3433,11 +3576,11 @@ const routes = {
 
   /* ---------- standalone admin authentication ---------- */
   'GET /api/admin/auth/status': async (req, res) => {
-    const admin = adminAuth.readSession(req);
+    const admin = adminAuth.readSession(req, { ip: clientIp(req), ua: req.headers['user-agent'] || '' });
     json(res, 200, {
       configured: adminAuth.isConfigured(),
       signedIn: !!admin,
-      admin: admin ? adminAuth.publicAdmin() : null,
+      admin: admin ? adminAuth.publicAdmin(admin) : null,
       methods: adminAuth.methods(),
     });
   },
@@ -3522,12 +3665,13 @@ const routes = {
       auditFail(req, 'admin.auth.fail', { ok: false, msg: 'unknown-credential' });
       return json(res, 404, { error: 'unknown admin passkey', code: 'unknown-credential' });
     }
+    const targetAdmin = cred.admin ? adminAuth.publicAdmin(cred.admin) : adminAuth.publicAdmin();
     let verification;
     try {
       verification = await verifyAuthenticationResponse({
         response: body.credential,
         expectedChallenge: c.challenge,
-        expectedOrigin: ORIGIN,
+        expectedOrigin: expectedPasskeyOrigins(body.credential),
         expectedRPID: RP_ID,
         requireUserVerification: false,
         credential: {
@@ -3539,15 +3683,17 @@ const routes = {
       });
     } catch (e) {
       strikeAddress(req, 'admin');
-      auditFail(req, 'admin.auth.fail', { ok: false, user: adminAuth.publicAdmin(), msg: 'verify-error' });
+      auditFail(req, 'admin.auth.fail', { ok: false, user: targetAdmin, msg: 'verify-error' });
       return json(res, 400, verifyAnswer(e));
     }
     if (!verification.verified) {
       strikeAddress(req, 'admin');
-      auditFail(req, 'admin.auth.fail', { ok: false, user: adminAuth.publicAdmin(), msg: 'not-verified' });
+      auditFail(req, 'admin.auth.fail', { ok: false, user: targetAdmin, msg: 'not-verified' });
       return json(res, 400, { error: 'not verified' });
     }
-    const r = adminAuth.loginWithPasskey(cred.id, verification.authenticationInfo.newCounter);
+    const r = adminAuth.loginWithPasskey(cred.id, verification.authenticationInfo.newCounter, {
+      ip: clientIp(req), ua: req.headers['user-agent'] || ''
+    });
     if (!r.ok) return json(res, r.status, { error: r.error, code: r.code });
     audit(req, 'admin.auth.ok', { user: r.admin, msg: 'passkey' });
     json(res, 200, { admin: r.admin }, { 'Set-Cookie': r.cookie });
@@ -3555,25 +3701,24 @@ const routes = {
 
   'GET /api/admin/auth/passkeys': async (req, res) => {
     const admin = requireAdmin(req, res); if (!admin) return;
-    json(res, 200, adminAuth.listPasskeys());
+    json(res, 200, adminAuth.listPasskeys(admin.id));
   },
 
   'POST /api/admin/auth/passkeys/options': async (req, res) => {
     const admin = requireAdmin(req, res); if (!admin) return;
-    const rec = adminAuth.getRecord();
-    if (!rec) return json(res, 409, { error: 'admin account not configured', code: 'not-configured' });
-    const allow = adminAuth.credDescriptors();
-    if (allow.length >= MAX_PASSKEYS) {
-      return json(res, 409, { error: `admin account can have at most ${MAX_PASSKEYS} passkeys`, code: 'passkey-limit' });
+    const allow = adminAuth.credDescriptors(admin.id);
+    const maxPasskeys = effectiveMaxPasskeys();
+    if (allow.length >= maxPasskeys) {
+      return json(res, 409, { error: `admin account can have at most ${maxPasskeys} passkeys`, code: 'passkey-limit' });
     }
     const options = await generateRegistrationOptions({
       rpName: RP_NAME, rpID: RP_ID,
-      userID: Buffer.from(rec.id), userName: rec.username, userDisplayName: rec.username,
+      userID: Buffer.from(admin.id), userName: admin.username, userDisplayName: admin.username,
       attestationType: 'none',
       authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
       excludeCredentials: allow
     });
-    const cid = putChallenge({ kind: 'admin-add', challenge: options.challenge, uid: rec.id, sv: rec.sv || 0 });
+    const cid = putChallenge({ kind: 'admin-add', challenge: options.challenge, uid: admin.id, sid: admin.sid || null });
     json(res, 200, { cid, options });
   },
 
@@ -3587,10 +3732,11 @@ const routes = {
     }
     const cred = await newPasskey(req, res, c, body, 'admin.auth.passkey.fail', admin);
     if (!cred) return;
-    if (adminAuth.readSession(req)?.id !== c.uid || (adminAuth.getRecord()?.sv || 0) !== c.sv) {
+    const live = adminAuth.readSession(req, { ip: clientIp(req), ua: req.headers['user-agent'] || '' });
+    if (!live || live.id !== c.uid || (c.sid && live.sid !== c.sid)) {
       return json(res, 401, { error: 'not signed in' });
     }
-    const r = adminAuth.addCred(cred);
+    const r = adminAuth.addCred(cred, admin.id);
     if (!r.ok) return json(res, r.status, { error: r.error, code: r.code });
     audit(req, 'admin.auth.passkey.add', { user: r.admin });
     json(res, 200, r);
@@ -3599,7 +3745,7 @@ const routes = {
   'DELETE /api/admin/auth/passkeys': async (req, res) => {
     const admin = requireAdmin(req, res); if (!admin) return;
     const id = new URL(req.url, 'http://x').searchParams.get('id') || '';
-    const r = adminAuth.removeCred(id);
+    const r = adminAuth.removeCred(id, admin.id);
     if (!r.ok) return json(res, r.status, { error: r.error, code: r.code });
     audit(req, 'admin.auth.passkey.remove', { user: r.admin, msg: r.removed?.name || null });
     json(res, 200, r);
@@ -3608,7 +3754,10 @@ const routes = {
   'POST /api/admin/auth/login': async (req, res) => {
     const body = await readBody(req);
     if (addressPaused(req, res, 'admin')) return;
-    const r = await adminAuth.login({ username: body.username, password: body.password });
+    const r = await adminAuth.login({
+      username: body.username, password: body.password,
+      ip: clientIp(req), ua: req.headers['user-agent'] || '',
+    });
     if (!r.ok) {
       if (r.status === 401) {
         strikeAddress(req, 'admin');
@@ -3621,15 +3770,22 @@ const routes = {
   },
 
   'POST /api/admin/auth/logout': async (req, res) => {
-    const admin = adminAuth.readSession(req);
-    if (admin) audit(req, 'admin.auth.logout', { user: admin });
+    const admin = adminAuth.readSession(req, { ip: clientIp(req), ua: req.headers['user-agent'] || '' });
+    if (admin) {
+      if (admin.sid) adminAuth.revokeSession(admin.sid);
+      audit(req, 'admin.auth.logout', { user: admin });
+    }
     json(res, 200, { ok: true }, { 'Set-Cookie': adminAuth.clearCookie });
   },
 
   'POST /api/admin/auth/password': async (req, res) => {
     const admin = requireAdmin(req, res); if (!admin) return;
     const body = await readBody(req);
-    const r = await adminAuth.changePassword({ currentPassword: body.currentPassword ?? body.current, newPassword: body.newPassword ?? body.next });
+    const r = await adminAuth.changePassword({
+      adminId: admin.id,
+      currentPassword: body.currentPassword ?? body.current,
+      newPassword: body.newPassword ?? body.next,
+    });
     if (!r.ok) {
       if (r.status === 401) strikeAddress(req, 'admin');
       return json(res, r.status, { error: r.error, code: r.code });
@@ -3640,37 +3796,7 @@ const routes = {
 
   'GET /api/admin/me': async (req, res) => {
     const admin = requireAdmin(req, res); if (!admin) return;
-    json(res, 200, { admin: adminAuth.publicAdmin() });
-  },
-
-  'GET /api/admin/analytics': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
-    const query = new URL(req.url, 'http://x').searchParams;
-    const rawDays = query.get('days');
-    const days = rawDays === null ? 30 : Number(rawDays);
-    if (!Number.isInteger(days) || ![7, 30, 90].includes(days)) {
-      return json(res, 400, { error: 'days must be 7, 30 or 90', code: 'invalid-range' });
-    }
-    const wait = budgets.take('admin.analytics', admin.id);
-    if (wait) return json(res, 429, { error: 'slow down a little', code: 'rate-limited', retryAfter: wait }, { 'Retry-After': String(wait) });
-    const now = Date.now();
-    const from = Math.floor(now / 86400000) * 86400000 - (days - 1) * 86400000;
-    const report = buildAdminAnalytics({
-      users: db.users,
-      readState: readStateCached,
-      lastSyncOf,
-      subscriptions: db.productSubscriptions,
-      payments: db.productPayments,
-      notificationSummary: notificationSystem.logger.summary({ from, to: now }),
-      liveTrainingSessions: db.users.reduce((n, user) => n + (livePresence(user.id) ? 1 : 0), 0),
-      storageWritable: dataWritable(),
-      auditLoggingEnabled: AUDIT_ON,
-      dataViewEnabled: ADMIN_DATA_VIEW,
-      now,
-      days,
-    });
-    audit(req, 'admin.analytics.view', { user: admin, msg: `range:${days}d` });
-    json(res, 200, report);
+    json(res, 200, { admin: adminAuth.publicAdmin(admin) });
   },
 
   /* ---------- admin dashboard ---------- */
@@ -3679,48 +3805,92 @@ const routes = {
   // work. With ADMIN_DATA_VIEW on it also says when each person last trained and what they are
   // training right now, as it did before 1.4.5, and that look is in the activity log.
   'GET /api/admin/users': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'users.read'); if (!admin) return;
     const view = ADMIN_DATA_VIEW;
+    const pwEnabled = effectivePasswordLogin();
+    const invOnly = effectiveInviteOnly();
     const users = db.users.map(u => {
       const S = readState(u.id) || {};
       const workouts = records(S.workouts);
       const last = workouts[workouts.length - 1];
       const live = livePresence(u.id);
+      const current = subscriptionSystem.current(u.id);
+      const lastSub = db.productSubscriptions.filter(r => r.userId === u.id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
       return {
-        id: u.id, name: u.name, created: u.created || null,
+        id: u.id, name: u.name, displayName: u.displayName || null, created: u.created || null,
         disabled: !!u.disabled, admin: isAdmin(u), owner: isOwner(u), invitedBy: u.invitedBy || null,
+        lastLoginAt: u.lastLoginAt || null, lastLoginMethod: u.lastLoginMethod || null,
         workouts: workouts.length,
         ...(view ? { lastWorkout: last ? last.d : null } : {}),
         lastSync: lastSyncOf(u, S),
         hasPush: db.subs.some(s => s.userId === u.id),
         // Training right now is a fact about the server's load; which routine and how far along is theirs.
         live: live ? (view ? live : { startedAt: live.startedAt }) : null,
+        // Contact verification (the profile's own Gmail / mobile, distinct from the sign-in e-mail):
+        // the addresses stay out of this list, the verified flags are what an admin filters on.
+        contact: {
+          email: !!u.contacts?.email?.address, emailVerified: !!u.contacts?.email?.verifiedAt,
+          phone: !!u.contacts?.phone?.number, phoneVerified: !!u.contacts?.phone?.verifiedAt,
+        },
+        // Current plan access, or the fact that the last one lapsed. Manual grants are access, not revenue.
+        subscription: current
+          ? { status: 'active', kind: current.kind || 'plan', planName: current.planName || current.planId || null, expiresAt: current.expiresAt || null }
+          : lastSub
+            ? { status: 'expired', kind: lastSub.kind || 'plan', planName: lastSub.planName || lastSub.planId || null, expiresAt: lastSub.expiresAt || null }
+            : { status: 'none', kind: null, planName: null, expiresAt: null },
         // The sign-in e-mail is an admin's to see (to hand out a reset code, to tell two
         // profiles apart), and only while the instance takes passwords at all.
-        ...(PASSWORD_LOGIN ? { password: hasPassword(u), email: u.email || null } : {})
+        ...(pwEnabled ? { password: hasPassword(u), email: u.email || null } : {})
       };
     });
     if (view) audit(req, 'admin.data-view', { user: admin, msg: 'user list' });
-    json(res, 200, { users, invite_only: INVITE_ONLY, data_view: view, ...(TRAINERS ? { trainers: true } : {}), ...(PASSWORD_LOGIN ? { password_login: true } : {}), now: Date.now() });
+    json(res, 200, { users, invite_only: invOnly, data_view: view, ...(TRAINERS ? { trainers: true } : {}), ...(pwEnabled ? { password_login: true } : {}), now: Date.now() });
   },
 
   // Drill-down for one user. Without ADMIN_DATA_VIEW: counts, storage and roles, never a workout
   // or a weigh-in. With it: the full workout history and body-weight log as before 1.4.5, and the
   // look is written to the activity log and to the member's own sharing log.
   'GET /api/admin/user': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'users.read'); if (!admin) return;
     const id = new URL(req.url, 'http://x').searchParams.get('id');
     const u = db.users.find(x => x.id === id);
     if (!u) return json(res, 404, { error: 'no such user' });
+    const pwEnabled = effectivePasswordLogin();
     const S = readState(u.id) || {};
     let bytes = 0;
     try { bytes = fs.statSync(stateFile(u.id)).size; } catch { /* no state yet */ }
+    const passkeys = listPasskeys(db, u.id);
+    const loginHistory = auditKeep(auditLines())
+      .filter(ev => ev.uid === u.id && String(ev.ev || '').startsWith('auth.'))
+      .slice(-20)
+      .reverse();
     const base = {
       user: {
-        id: u.id, name: u.name, created: u.created || null, disabled: !!u.disabled, admin: isAdmin(u), owner: isOwner(u), invitedBy: u.invitedBy || null,
+        id: u.id, name: u.name, displayName: u.displayName || null, created: u.created || null,
+        disabled: !!u.disabled, admin: isAdmin(u), owner: isOwner(u), invitedBy: u.invitedBy || null,
+        lastLoginAt: u.lastLoginAt || null, lastLoginMethod: u.lastLoginMethod || null,
+        adminTags: Array.isArray(u.adminTags) ? u.adminTags : [],
+        adminMeta: u.adminMeta || null,
         // Only on an instance with password sign-in: whether they have one, and until when an
         // unused reset code is good.
-        ...(PASSWORD_LOGIN ? { password: hasPassword(u), email: u.email || null, resetUntil: u.pwReset?.exp > Date.now() ? u.pwReset.exp : null } : {}),
+        ...(pwEnabled ? { password: hasPassword(u), email: u.email || null, resetUntil: u.pwReset?.exp > Date.now() ? u.pwReset.exp : null } : {}),
+        // Stored profile contacts (Gmail & phone) for Admin visibility.
+        contacts: {
+          email: u.contacts?.email?.address || null, emailVerified: !!u.contacts?.email?.verifiedAt,
+          phone: u.contacts?.phone?.number || null, phoneVerified: !!u.contacts?.phone?.verifiedAt,
+        },
+        // How they get in, without ever exposing a credential. Passkeys carry safe metadata only; the
+        // password is a boolean; tokens are counted (and individually revoked from Settings).
+        auth: {
+          passkeys: passkeys.length,
+          password: pwEnabled ? hasPassword(u) : null,
+          push: db.subs.filter(s => s.userId === u.id).length,
+          tokens: listTokens(db, u).length,
+        },
+        passkeys,
+        // Operator notes about support, billing or conduct. Written by an admin, shown here, never
+        // sent to the member and never part of their profile.
+        adminNotes: Array.isArray(u.adminNotes) ? u.adminNotes.slice(-50) : [],
         // Until when an unused recovery code is good (#584), on every instance.
         recoveryUntil: recoveryLinkOf(db, u.id)?.exp || null
       },
@@ -3732,6 +3902,9 @@ const routes = {
         workouts: records(S.workouts).length, bodyweight: records(S.bodyweight).length,
         measurements: records(S.measurements).length, routines: records(S.routines).length
       },
+      subscriptions: subscriptionSystem.history(u.id),
+      payments: subscriptionSystem.listPayments({ q: u.id }).filter(p => p.userId === u.id),
+      loginHistory,
       ...(TRAINERS ? { roles: org.rolesOf(u.id), grants: org.get().grants.filter(g => g.memberId === u.id && g.status === 'active').length } : {}),
       data_view: false
     };
@@ -3762,7 +3935,7 @@ const routes = {
   // for the owner, who uses the server's own command (recover.js), since no one else may take over
   // the owner's login. Not for oneself, and not for a disabled profile. See issueRecovery.
   'POST /api/admin/user/recovery': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'users.write'); if (!admin) return;
     const body = await readBody(req);
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
@@ -3775,7 +3948,7 @@ const routes = {
   },
 
   'POST /api/admin/user/disable': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'users.suspend'); if (!admin) return;
     const body = await readBody(req);
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
@@ -3789,13 +3962,66 @@ const routes = {
     json(res, 200, { ok: true, id: u.id, disabled: u.disabled });
   },
 
+  // Internal notes are for the next admin who opens the profile: a support context, a billing
+  // promise, a conduct record. They stay on this server, appear in the audit log, and never reach
+  // the member's app. Deleting a note is recorded too.
+  'POST /api/admin/user/note': async (req, res) => {
+    const admin = requireAdmin(req, res, 'users.write'); if (!admin) return;
+    const body = await readBody(req);
+    const u = db.users.find(x => x.id === body.id);
+    if (!u) return json(res, 404, { error: 'no such user' });
+    const note = String(body.note ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 1000);
+    if (!note) return json(res, 400, { error: 'write a note first', code: 'empty-note' });
+    const rows = Array.isArray(u.adminNotes) ? u.adminNotes : (u.adminNotes = []);
+    if (rows.length >= 50) return json(res, 409, { error: 'this profile already has 50 notes; delete one first', code: 'note-limit' });
+    const row = { id: 'note_' + crypto.randomBytes(6).toString('hex'), text: note, by: admin.username || admin.id, at: Date.now() };
+    rows.push(row);
+    saveDb();
+    audit(req, 'admin.user.note', { user: admin, target: u, msg: note.slice(0, 80) });
+    json(res, 200, { note: row, notes: rows });
+  },
+
+  'POST /api/admin/user/note/delete': async (req, res) => {
+    const admin = requireAdmin(req, res, 'users.write'); if (!admin) return;
+    const body = await readBody(req);
+    const u = db.users.find(x => x.id === body.id);
+    if (!u || !Array.isArray(u.adminNotes)) return json(res, 404, { error: 'no such note' });
+    const gone = u.adminNotes.find(row => row.id === body.noteId);
+    if (!gone) return json(res, 404, { error: 'no such note' });
+    u.adminNotes = u.adminNotes.filter(row => row.id !== body.noteId);
+    saveDb();
+    audit(req, 'admin.user.note.delete', { user: admin, target: u, msg: gone.id });
+    json(res, 200, { ok: true, notes: u.adminNotes });
+  },
+
+  // "Sign out everywhere" from the operator side: a lost phone, a shared password or a member
+  // asking support to cut every session. It bumps the session version exactly like the account's
+  // own button, ends pairing codes, device links, scoped tokens and push subscriptions, and leaves
+  // passkeys and the password alone so the member can sign straight back in.
+  'POST /api/admin/user/logout-all': async (req, res) => {
+    const admin = requireAdmin(req, res, 'sessions.revoke'); if (!admin) return;
+    const body = await readBody(req);
+    const u = db.users.find(x => x.id === body.id);
+    if (!u) return json(res, 404, { error: 'no such user' });
+    u.sv = sessionVersion(u) + 1;
+    for (const [k, v] of pairings) if (v.uid === u.id) pairings.delete(k);
+    dropDeviceLinks(db, u.id);
+    oidcApi?.forget(u.id);
+    for (const r of revokeTokens(db, u.id)) logToken(u.id, 'token.end', r);
+    db.subs = db.subs.filter(s => s.userId !== u.id);
+    presence.delete(u.id);
+    saveDb();
+    audit(req, 'admin.sessions.revoke', { user: admin, target: u });
+    json(res, 200, { ok: true, id: u.id });
+  },
+
   // Deletion is a two-step server operation, not only two client confirmation sheets. The first
   // endpoint writes a private full DATA_DIR snapshot; only then does it mint a short-lived token
   // bound to this admin and target. The final endpoint consumes that token once and rechecks the
   // target's permissions. A failed snapshot or a missing, expired, mismatched or reused token
   // leaves the account untouched. The local snapshot is a recovery aid, not an off-site backup.
   'POST /api/admin/user/delete/prepare': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'users.delete'); if (!admin) return;
     const body = await readBody(req);
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
@@ -3822,7 +4048,7 @@ const routes = {
   },
 
   'POST /api/admin/user/delete': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'users.delete'); if (!admin) return;
     const body = await readBody(req);
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
@@ -3857,16 +4083,16 @@ const routes = {
   },
 
   'GET /api/admin/invites': async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireAdmin(req, res, 'auth.read')) return;
     // resolve usedBy uid → name for display
     const invites = db.invites.map(i => ({
       ...i, usedByName: i.usedBy ? (db.users.find(u => u.id === i.usedBy) || {}).name || null : null
     }));
-    json(res, 200, { invites, invite_only: INVITE_ONLY });
+    json(res, 200, { invites, invite_only: effectiveInviteOnly() });
   },
 
   'POST /api/admin/invites/new': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'auth.read'); if (!admin) return;
     const body = await readBody(req);
     let code;
     // 16 hex chars = 64 bits, up from 8 chars / 32 bits. Passkey signup has no rate limiting by
@@ -3882,7 +4108,7 @@ const routes = {
   },
 
   'POST /api/admin/invites/revoke': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'auth.read'); if (!admin) return;
     const body = await readBody(req);
     const inv = db.invites.find(i => i.code === text(body.code).toUpperCase());
     if (!inv) return json(res, 404, { error: 'no such code' });
@@ -3899,7 +4125,7 @@ const routes = {
   // timestamp, because two events can share a millisecond. auditKeep() runs on read as well as
   // on the hourly compaction, so nothing past its retention is ever served.
   'GET /api/admin/audit': async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireAdmin(req, res, 'security.read')) return;
     const q = new URL(req.url, 'http://x').searchParams;
     const limit = Math.max(1, Math.min(200, +q.get('limit') || 100));
     const before = +q.get('before') || Infinity;
@@ -3921,14 +4147,88 @@ const routes = {
   // Deleting the log is itself logged, and auditSeq is not reset — so a clear always leaves a
   // visible gap in the ids and can't be used to quietly erase a trace. There is no export route:
   // ./data/audit.log already is the export, in a format jq reads directly.
-  // Owner only: an admin who could clear it could erase the trace of what they did.
+  // Super-admin / owner only: an admin who could clear it could erase the trace of what they did.
   'POST /api/admin/audit/clear': async (req, res) => {
-    const admin = requireOwner(req, res); if (!admin) return;
+    const admin = requireAdmin(req, res, 'security.manage'); if (!admin) return;
+    if (!admin.owner && admin.role !== 'super_admin') {
+      audit(req, 'admin.denied', { ok: false, user: admin, msg: 'owner-required' });
+      return json(res, 403, { error: 'super admin / owner access required', code: 'forbidden' });
+    }
     try { fs.unlinkSync(auditFile); } catch { /* nothing logged yet */ }
     auditCount = 0;
     audit(req, 'admin.audit.clear', { user: admin });
     json(res, 200, { ok: true });
   },
+
+  /* ---------- Admin governance, CMS, settings, analytics, security & backups ---------- */
+  ...adminRoutes({
+    json, readBody, requireAdmin, audit, text,
+    db, saveDb, isAdmin, hasPassword, holdsName, nameTaken, sessionVersion,
+    pairings, dropDeviceLinks, revokeTokens, presence,
+    getOidcApi: () => oidcApi, livePresence, readStateCached, lastSyncOf, dataWritable,
+    auditLines, auditKeep, AUDIT_ON, DATA_DIR: DATA,
+    ADMIN_DATA_VIEW, PASSWORD_LOGIN, ALLOW_GUEST, INVITE_ONLY, OIDC, SESSION_DAYS,
+    adminAuth, getSettings: () => adminSettings, adminCatalogue, adminBackups,
+    subscriptionSystem, notificationSystem, contactVerification, coachConfig, libStore,
+    budgets,
+    effectivePolicy: {
+      passwordLogin: effectivePasswordLogin,
+      allowGuest: effectiveAllowGuest,
+      inviteOnly: effectiveInviteOnly,
+      registrationEnabled: effectiveRegistrationEnabled,
+      mobilePairingEnabled: effectiveMobilePairingEnabled,
+      minPasswordLength: effectiveMinPasswordLength,
+      sessionDays: effectiveSessionDays,
+      maxPasskeys: effectiveMaxPasskeys,
+      defaultLang: effectiveDefaultLang,
+    },
+    onReload: () => {
+      const freshDb = loadDb();
+      for (const k of Object.keys(db)) delete db[k];
+      Object.assign(db, freshDb);
+      db.users = db.users || [];
+      db.creds = db.creds || [];
+      db.subs = db.subs || [];
+      db.invites = db.invites || [];
+      db.deviceLinks = db.deviceLinks || [];
+      db.productSubscriptions = Array.isArray(db.productSubscriptions) ? db.productSubscriptions : [];
+      db.productPayments = Array.isArray(db.productPayments) ? db.productPayments : [];
+      new SubscriptionSystem({
+        db, saveDb, dataDir: DATA, secret: SECRET,
+        users: () => db.users, notifications: notificationSystem.manager,
+      });
+      stateCache.clear();
+      stateSummaries.clear();
+      presence.clear();
+      adminSettings = createAdminSettings({ dataDir: DATA });
+      adminCatalogue.reload();
+      coachConfig.reset();
+      coachConfig.load();
+      notificationSystem.stop();
+      const freshNotif = createNotificationSystem({
+        dataDir: DATA, secret: SECRET,
+        users: () => db.users,
+        subscriptions: () => db.productSubscriptions,
+        saveDb,
+        onExpired: (sub, user) => audit(null, 'subscription.expired', { target: user, msg: `${sub.kind || 'subscription'}:${sub.id}` }),
+      });
+      Object.assign(notificationSystem, {
+        config: freshNotif.config,
+        logger: freshNotif.logger,
+        manager: freshNotif.manager,
+        scheduler: freshNotif.scheduler,
+        inApp: freshNotif.inApp,
+        campaigns: freshNotif.campaigns,
+        start: () => freshNotif.start(),
+        stop: () => freshNotif.stop(),
+      });
+      contactVerification.templates.config = freshNotif.config;
+      contactVerification.deliveryLogger = freshNotif.logger;
+      contactVerification.notifications = freshNotif.manager;
+      subscriptionSystem.notifications = freshNotif.manager;
+      notificationSystem.start();
+    },
+  }),
 
   /* ---------- AI Coach ---------- */
   // Routes live in coach/routes.js and are handed the helpers above rather than importing
@@ -3942,8 +4242,8 @@ const routes = {
   ...integrationRoutes({ json, readBody, readSession, hub: integrations, audit, origin: ORIGIN }),
 
   /* ---------- product subscriptions and transactional notifications ---------- */
-  ...subscriptionRoutes({ json, readBody, readSession, requireAdmin, subscriptions: subscriptionSystem, audit }),
-  ...contactRoutes({ json, readBody, readSession, contactService: contactVerification, audit }),
+  ...subscriptionRoutes({ json, readBody, readSession, requireAdmin, subscriptions: subscriptionSystem, audit, origin: ORIGIN }),
+  ...contactRoutes({ json, readBody, readSession, contactService: contactVerification, inApp: () => notificationSystem.inApp, audit }),
   ...notificationRoutes({ json, readBody, requireAdmin, system: notificationSystem, audit }),
 
   /* ---------- trainers, gym leads, studios ---------- */
@@ -4033,7 +4333,7 @@ const server = http.createServer(async (req, res) => {
       // X-OpenGym-Account: the account a media upload is meant for (GHSA-699c-6p5r-q574).
       // PATCH and If-Match: a new version of a shared item (library/routes.js).
       // Content-Encoding: a paired phone's gzipped sync push (readBody, #1489).
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding, X-GymOn-Session',
       'Access-Control-Max-Age': '86400',
       ...(pna ? { 'Access-Control-Allow-Private-Network': 'true' } : {})
     });
@@ -4050,6 +4350,7 @@ const server = http.createServer(async (req, res) => {
   // keys on the path could be stepped around the same way. No client sends such a path.
   const sent = req.url.split('?')[0];
   if (sent.startsWith('/') && sent !== url.pathname) return json(res, 400, { error: 'bad request' });
+  res._errCtx = { method: req.method, route: url.pathname };
   let key = req.method + ' ' + (MCP_ON ? wellKnownPath(url.pathname) : url.pathname);
   // The one route with a parameter in its path. Mapped onto its template key here so the table
   // above stays a plain lookup, and so csrfOk and the catch-all see one name for every file.
@@ -4064,9 +4365,38 @@ const server = http.createServer(async (req, res) => {
   if (lc) { key = req.method + ' /api/calendar/{token}.ics'; req.calToken = lc[1]; }
   const lu = /^\/api\/admin\/users\/([A-Za-z0-9_-]{1,64})\/sharing$/.exec(url.pathname);
   if (lu) { key = req.method + ' /api/admin/users/{uid}/sharing'; req.targetUid = lu[1]; }
+  const sw = /^\/api\/subscription\/webhook\/([a-z0-9_-]{1,32})$/.exec(url.pathname);
+  if (sw) { key = req.method + ' /api/subscription/webhook/{provider}'; req.provider = sw[1]; }
+  const cp = /^\/api\/admin\/campaigns\/([A-Za-z0-9_-]{1,64})\/publish$/.exec(url.pathname);
+  if (cp) { key = req.method + ' /api/admin/campaigns/{id}/publish'; req.campaignId = cp[1]; }
+  const cm = /^\/api\/admin\/campaigns\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
+  if (cm) { key = req.method + ' /api/admin/campaigns/{id}'; req.campaignId = cm[1]; }
+  const et = /^\/api\/admin\/exercises\/([A-Za-z0-9_-]{1,64})\/toggle$/.exec(url.pathname);
+  if (et) { key = req.method + ' /api/admin/exercises/{id}/toggle'; req.exerciseId = et[1]; }
+  const em = /^\/api\/admin\/exercises\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
+  if (em) { key = req.method + ' /api/admin/exercises/{id}'; req.exerciseId = em[1]; }
+  const wm = /^\/api\/admin\/workouts\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
+  if (wm) { key = req.method + ' /api/admin/workouts/{id}'; req.workoutId = wm[1]; }
+  const pm = /^\/api\/admin\/programs\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
+  if (pm) { key = req.method + ' /api/admin/programs/{id}'; req.programId = pm[1]; }
+  const rm = /^\/api\/admin\/roles\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
+  if (rm) { key = req.method + ' /api/admin/roles/{id}'; req.roleId = rm[1]; }
+  const am = /^\/api\/admin\/admins\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
+  if (am) { key = req.method + ' /api/admin/admins/{id}'; req.adminId = am[1]; }
+  const bm = /^\/api\/admin\/backups\/([A-Za-z0-9._-]{1,120})$/.exec(url.pathname);
+  if (bm && bm[1] !== 'create' && bm[1] !== 'restore') { key = req.method + ' /api/admin/backups/{id}'; req.backupId = bm[1]; }
   const handler = routes[key];
   if (!handler) return json(res, 404, { error: 'not found' });
+  const sysSettings = adminSettings.getAll().system;
+  if (sysSettings.maintenanceMode && !url.pathname.startsWith('/api/admin/')
+    && url.pathname !== '/api/health' && url.pathname !== '/api/config' && url.pathname !== '/api/me') {
+    return json(res, 503, { error: sysSettings.maintenanceMessage || 'Maintenance in progress', code: 'maintenance' });
+  }
   if (OIDC_ONLY_SIGNUPS.has(key) && oidcOnlyRefused(res, null)) return;
+  req.mobileSignIn = req.headers['x-gymon-session'] === 'bearer' && !req.headers.cookie
+    && (!origin || APP_ORIGINS.has(origin))
+    && (PASSKEY_ROUTES.has(key) || key === 'POST /api/device-link/options'
+      || key === 'POST /api/device-link/verify' || key === 'POST /api/login/password-reset');
   if (!csrfOk(req, key)) {
     // A Bearer that does not verify and no cookie beside it: nothing ambient is in play, the caller
     // is simply not signed in. That is the paired app once its token is revoked or expired, and it
@@ -4095,20 +4425,26 @@ const server = http.createServer(async (req, res) => {
   catch (e) {
     if (e?.clientGone) { console.warn(key, 'client went away mid-body:', e.message); return; }
     if (e instanceof HttpError) {
+      if (e.status >= 500) { recordError({ message: e.message, route: key, method: req.method, status: e.status }); res._errRecorded = true; }
       if (!res.headersSent) json(res, e.status, { error: e.message });
       return;
     }
     // A refused upload or a missing file: the caller's to act on, never a logged 500.
     if (e instanceof MediaError) {
+      if (e.status >= 500) { recordError({ message: e.message, route: key, method: req.method, status: e.status }); res._errRecorded = true; }
       if (!res.headersSent) json(res, e.status, { error: e.message, code: e.code, ...e.extra }, e.headers);
       return;
     }
     // Every scrypt slot and the short queue behind them are taken (password.js).
     if (e instanceof BusyError) {
+      recordError({ message: 'busy', route: key, method: req.method, status: 503 });
+      res._errRecorded = true;
       if (!res.headersSent) json(res, 503, { error: 'the server is busy, try again in a moment', code: 'busy' }, { 'Retry-After': '2' });
       return;
     }
     console.error(key, e);
+    recordError({ message: e?.message || 'server error', stack: e?.stack, route: key, method: req.method, status: 500 });
+    res._errRecorded = true;
     if (!res.headersSent) json(res, 500, { error: 'server error' });
   }
 });

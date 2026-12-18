@@ -1,5 +1,6 @@
 package ch.duartesantos.opengym;
 
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
@@ -28,11 +29,31 @@ public class OidcBrowserPlugin extends Plugin {
 
     @PluginMethod
     public void open(PluginCall call) {
+        openUrl(call);
+    }
+
+    // Hosted subscription checkout opens outside the authenticated WebView. GymOn remains active
+    // and verifies the payment itself by polling the server while this browser is open.
+    @PluginMethod
+    public void openExternal(PluginCall call) {
+        openUrl(call);
+    }
+
+    private void openUrl(PluginCall call) {
         String raw = call.getString("url", "");
-        Uri uri = Uri.parse(raw);
-        String scheme = uri.getScheme();
-        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+        if (raw == null || raw.trim().isEmpty()) {
             call.reject("not a web address", "failed");
+            return;
+        }
+        Uri uri = Uri.parse(raw.trim());
+        String scheme = uri.getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+            call.reject("not a web address", "failed");
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) {
+            call.reject("activity unavailable", "failed");
             return;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -41,7 +62,7 @@ public class OidcBrowserPlugin extends Plugin {
         extras.putBinder("android.support.customtabs.extra.SESSION", null);
         intent.putExtras(extras);
         try {
-            getActivity().startActivity(intent);
+            activity.startActivity(intent);
         } catch (ActivityNotFoundException e) {
             call.reject("no browser on this phone", "failed");
             return;

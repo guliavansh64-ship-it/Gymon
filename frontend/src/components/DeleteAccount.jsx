@@ -15,6 +15,7 @@ import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { api } from '../lib/api.js'
 import { MOBILE } from '../lib/mobile.js'
+import { androidLogin } from '../lib/android-auth.js'
 import { deviceLock, confirmDeviceOwner } from '../lib/device-auth.js'
 import { passwordError, ProveOwner } from './PasswordAuth.jsx'
 import { Row, Button } from './ui.jsx'
@@ -59,7 +60,7 @@ export function DeleteAccountSheet({ close, exportBackup, exportBackupZip, hasMe
   }
   // The phone app cannot hold a passkey for your server (its own origin is not the server's), so
   // there the password says it is you, or, with none, the pairing and the phone's own lock.
-  const passkey = !MOBILE && (proofs?.passkeys?.length || 0) > 0
+  const passkey = (!MOBILE || androidLogin) && (proofs?.passkeys?.length || 0) > 0
   const password = !!proofs?.password
   // The server already knows the delete would be refused (the only admin, with others on the
   // server): said up front, so nobody types their name and answers a passkey prompt for nothing.
@@ -86,7 +87,7 @@ export function DeleteAccountSheet({ close, exportBackup, exportBackupZip, hasMe
     </> : <>
       <div className="dim small" style={{ marginBottom: 14 }}>{t('First confirm that it is you.')}</div>
       {!proofs ? (err ? <div className="small" role="alert" style={errStyle}>{err}</div> : <div className="dim small">{t('Loading…')}</div>)
-        : MOBILE && !password ? <DeviceConfirm onConfirmed={() => remove({})} />
+        : MOBILE && !password && !passkey ? <DeviceConfirm onConfirmed={() => remove({})} />
         : <ProveOwner passkey={passkey} password={password} explain={deleteAccountError} danger submitText={t('Delete forever')} onProof={remove} />}
       <div style={{ height: 8 }} />
       <Button type="button" variant="ghost" className="dim" onClick={() => setStep('name')}>{t('Back')}</Button>

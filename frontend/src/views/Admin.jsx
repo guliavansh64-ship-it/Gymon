@@ -19,14 +19,24 @@ import AdminCoach from './AdminCoach.jsx'
 import AdminCommunity from './AdminCommunity.jsx'
 import AdminNotifications from './AdminNotifications.jsx'
 import AdminAnalytics from './AdminAnalytics.jsx'
+import AdminOverview from './AdminOverview.jsx'
+import AdminUsers from './AdminUsers.jsx'
+import AdminUserMeta from './AdminUserMeta.jsx'
+import AdminAuthPanel from './AdminAuthPanel.jsx'
+import AdminContactsPanel from './AdminContactsPanel.jsx'
+import AdminSubscriptionsPanel from './AdminSubscriptionsPanel.jsx'
+import AdminCampaignsPanel from './AdminCampaignsPanel.jsx'
+import AdminPaymentsPanel from './AdminPaymentsPanel.jsx'
+import AdminExercisesPanel from './AdminExercisesPanel.jsx'
+import AdminWorkoutsPanel from './AdminWorkoutsPanel.jsx'
+import AdminSettingsPanel from './AdminSettingsPanel.jsx'
+import AdminRolesPanel from './AdminRolesPanel.jsx'
+import AdminSecurityPanel from './AdminSecurityPanel.jsx'
+import AdminBackupsPanel from './AdminBackupsPanel.jsx'
 import AdminOidc from '../components/AdminOidc.jsx'
 import '../admin.css'
 
-// Admin-only operator dashboard (owner passkey + admin flag; guarded again server-side).
-//
-// One page of cards, each opening with a sentence that says what it is for. An operator who
-// looks at this twice a year should not have to remember what "synced 3d ago" or an invite
-// code means.
+// Admin-only operator dashboard (separate standalone admin auth or owner passkey; guarded again server-side).
 
 const rel = ts => {
   if (!ts) return adminT('never')
@@ -38,6 +48,15 @@ const rel = ts => {
 }
 const fmtBytes = b => (b < 1024 ? b + ' B' : b < 1048576 ? Math.round(b / 1024) + ' KB' : (b / 1048576).toFixed(1) + ' MB')
 const dur = ms => { const m = Math.max(0, Math.floor(ms / 60000)); return m < 60 ? adminT('{0} min', m) : adminT('{0} h {1} min', Math.floor(m / 60), m % 60) }
+
+function roleLabel(role) {
+  if (role === 'super_admin') return adminT('Super Admin')
+  if (role === 'subscription_manager') return adminT('Subscription Manager')
+  if (role === 'support_manager') return adminT('Support Manager')
+  if (role === 'content_manager') return adminT('Content Manager')
+  if (role === 'finance_manager') return adminT('Finance Manager')
+  return adminT('Admin')
+}
 
 // The one time the reset code is visible. Locked, so a tap beside the sheet cannot lose it
 // before it has been copied or written down.
@@ -73,9 +92,14 @@ function UserDetail({ id, viewerOwner, viewerId = null, standalone = false, onCh
   const selfId = viewerId ?? storeUser?.id
   useLang()
   const [d, setD] = useState(null)
+  const [reloadSeq, setReloadSeq] = useState(0)
   const toast = useUI(s => s.toast)
   const openSheet = useUI(s => s.openSheet)
-  useEffect(() => { api('/api/admin/user?id=' + encodeURIComponent(id)).then(setD).catch(e => toast(e.message)) }, [id])
+  useEffect(() => {
+    api('/api/admin/user?id=' + encodeURIComponent(id))
+      .then(setD)
+      .catch(e => toast(e.message))
+  }, [id, reloadSeq])
   if (!d) return <div className="muted small">{adminT('Loading…')}</div>
   const u = d.user
   // The document comes straight off the user's state file. PUT /api/data drops null and
@@ -143,8 +167,15 @@ function UserDetail({ id, viewerOwner, viewerId = null, standalone = false, onCh
       .then(r => { onChanged(); close(); openSheet(done => <RecoveryCodeSheet name={r.name} code={r.code} expires={r.expires} close={done} />, { locked: true }) })
       .catch(e => toast(e.message)),
   })
+  const handleMetaChanged = () => {
+    setReloadSeq(seq => seq + 1)
+    onChanged()
+  }
   return <>
-    <h3 className="capitalize">{u.name}</h3>
+    <h3 className="capitalize">
+      {u.name}
+      {u.displayName && u.displayName !== u.name && <span className="dim small" style={{ marginInlineStart: 8 }}>({u.displayName})</span>}
+    </h3>
     <div className="row" style={{ gap: 6, flexWrap: 'wrap', margin: '8px 0 12px' }}>
       {u.owner ? <span className="adm-pill acc">{adminT('owner')}</span> : u.admin && <span className="adm-pill acc">{adminT('admin')}</span>}
       {u.disabled && <span className="adm-pill bad">{adminT('disabled')}</span>}
@@ -152,10 +183,13 @@ function UserDetail({ id, viewerOwner, viewerId = null, standalone = false, onCh
       {u.password && <span className="adm-pill">{adminT('password')}</span>}
       {/* The sign-in e-mail (password instances only): shown to admins and nobody else. */}
       {u.email && <span className="adm-pill" title={adminT('sign-in e-mail')}>{u.email}</span>}
+      {u.contacts?.email && <span className="adm-pill" title={adminT('contact e-mail')}>{adminT('e-mail')}{' '}{u.contacts.email}</span>}
+      {u.contacts?.phone && <span className="adm-pill" title={adminT('contact phone')}>{adminT('phone')}{' '}{u.contacts.phone}</span>}
       {u.resetUntil && <span className="adm-pill acc">{adminT('reset code until')}{' '}{new Date(u.resetUntil).toLocaleString(dateLocale())}</span>}
       <span className="adm-pill">{adminT('joined')}{' '}{u.created ? fmtDate(u.created.slice(0, 10)) : '–'}</span>
       {u.recoveryUntil && <span className="adm-pill acc">{adminT('recovery code until')}{' '}{new Date(u.recoveryUntil).toLocaleString(dateLocale())}</span>}
     </div>
+    <AdminUserMeta data={d} onChanged={handleMetaChanged} />
     <div className="tiles" style={{ textAlign: 'start' }}>
       <div className="tile"><div className="l">{adminT("Workouts")}</div><div className="v v-sm">{view ? workouts.length : n.workouts}</div></div>
       <div className="tile"><div className="l">{adminT("Weigh-ins")}</div><div className="v v-sm">{n.bodyweight}</div></div>
@@ -364,13 +398,10 @@ function InvitesCard({ invites, reload, inviteOnly }) {
   </div>
 }
 
-// Who signed in, who tried and failed, what an admin changed. A card rather than its own route:
-// the dashboard is deliberately one page of cards, and the 95 % use of this is a glance at the
-// last twenty events. Paging follows Library.jsx's house style — "Show more", not page numbers.
 function AuditCard({ tick, owner }) {
   useLang()
   const toast = useUI(s => s.toast)
-  const [meta, setMeta] = useState(null)      // last response minus the rows: total, retention, …
+  const [meta, setMeta] = useState(null)
   const [rows, setRows] = useState([])
   const [cat, setCat] = useState('')
 
@@ -378,8 +409,6 @@ function AuditCard({ tick, owner }) {
     .then(r => { setMeta(r); setRows(x => (before ? x.concat(r.events) : r.events)) })
     .catch(e => toast(e.message))
   const pick = c => { setCat(c); setRows([]); setMeta(null); load(c) }
-  // Reloads on mount and whenever the header's ↻ bumps the tick. Deliberately not on the 15s
-  // poll that drives "training now": this is history, not presence.
   useEffect(() => { load(cat) }, [tick])
 
   const clear = () => confirmSheet({
@@ -390,11 +419,10 @@ function AuditCard({ tick, owner }) {
       .then(() => { toast(adminT('Activity log cleared')); pick(cat) }).catch(e => toast(e.message))
   })
 
-  if (meta && !meta.enabled) return null      // AUDIT_LOG=0 — the card isn't there at all
+  if (meta && !meta.enabled) return null
 
   return <div className="card">
     <div className="row between"><h2 style={{ margin: 0 }}>{adminT('Activity log')}</h2>
-      {/* Clearing is the owner's alone: an admin could otherwise erase what they did. */}
       {owner && <button className="iconbtn adm-iconbtn" style={{ color: 'var(--red)' }} onClick={clear} aria-label={adminT('clear log')}><Icon name="trash" /></button>}</div>
     <div className="adm-lead">
       {adminT('Who signed in, what failed, and what an admin changed.')}
@@ -403,15 +431,14 @@ function AuditCard({ tick, owner }) {
         + (meta.ip_mode === 'off' ? ', ' + adminT('without IP addresses') : '') + '.' : ''}
     </div>
     <div className="chips" style={{ marginBottom: 10 }}>
-        {[['', 'All'], ['auth', 'Sign-ins'], ['admin', 'Admin'], ['fail', 'Failed']].map(([v, l]) =>
-        <button key={v} className={'chip' + (cat === v ? " on" : '')} onClick={() => pick(v)}>{adminT(l)}</button>)}
+        {[['', adminT('All')], ['auth', adminT('Sign-ins')], ['admin', adminT('Admin')], ['fail', adminT('Failed')]].map(([v, l]) =>
+        <button key={v} className={'chip' + (cat === v ? " on" : '')} onClick={() => pick(v)}>{l}</button>)}
     </div>
     {rows.map(e => {
       const line = auditLine(e)
       return <div key={e.id} className="row between" style={{ padding: '8px 2px', borderBottom: 'var(--hair) solid var(--sep)' }}>
         <div className="grow">
           <div className="small" style={{ fontWeight: 600 }}>{line.title}
-            {/* a red pill, not a red row: twenty fumbled Face IDs in a row shouldn't read as an incident */}
             {!e.ok && <span className="adm-pill bad" style={{ marginInlineStart: 6 }}>{adminT('failed')}</span>}
             {auditCat(e.ev) === 'admin' && <span className="adm-pill acc" style={{ marginInlineStart: 6 }}>{adminT('admin')}</span>}</div>
           {line.sub && <div className="dim" style={{ fontSize: 'var(--fs-caption2)' }}>{line.sub}</div>}
@@ -631,39 +658,105 @@ function AdminSecuritySheet({ admin, onAdminChange, close }) {
   )
 }
 
-export default function Admin({ admin = null, onLogout = null, onAdminChange = null } = {}) {
+const ADMIN_MODULE_IDS = new Set([
+  'overview', 'users', 'contacts', 'portal', 'auth',
+  'notifications', 'campaigns', 'subscriptions', 'payments',
+  'modules', 'exercises', 'workouts',
+  'analytics', 'settings',
+  'audit', 'roles', 'security', 'backups',
+])
+
+function moduleFromHash() {
+  if (typeof window === 'undefined') return null
+  const slug = String(window.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim()
+  return ADMIN_MODULE_IDS.has(slug) ? slug : null
+}
+
+function MenuGlyph() {
+  return (
+    <svg className="adm-menu-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <path d="M4 7h16" />
+      <path d="M4 12h11" />
+      <path d="M4 17h14" />
+    </svg>
+  )
+}
+
+export default function Admin({ admin = null, currentAdmin = null, onLogout = null, onAdminChange = null } = {}) {
   useLang()
   const nav = useNavigate()
-  // Opened from Settings → AI Coach (the hosted app's way to the Coach, which is the server's):
-  // straight to the Coach card rather than the top of the page.
   const toCoach = useLocation().state?.section === 'coach'
   const coachRef = useRef(null)
-  const [sectionIdx, setSectionIdx] = useState(toCoach ? 2 : 0)
-  const [userQuery, setUserQuery] = useState('')
-  const touchStart = useRef(null)
+  const drawerTouchY = useRef(null)
+  const standaloneSeed = !!(currentAdmin || admin)
+  const [activeModule, setActiveModule] = useState(() => (toCoach ? 'modules' : (standaloneSeed && moduleFromHash()) || 'overview'))
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [navQuery, setNavQuery] = useState('')
+  const [cmdOpen, setCmdOpen] = useState(false)
+  const [cmdQuery, setCmdQuery] = useState('')
+  const [addonScreen, setAddonScreen] = useState('coach')
+
   useEffect(() => {
     if (!toCoach) return
-    setSectionIdx(2)
+    setActiveModule('modules')
     const tm = setTimeout(() => coachRef.current?.scrollIntoView({ block: 'start' }), 60)
     return () => clearTimeout(tm)
   }, [toCoach])
+
+  useEffect(() => {
+    if (!standaloneSeed) return
+    const onHash = () => {
+      const m = moduleFromHash()
+      if (m) setActiveModule(m)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [standaloneSeed])
+
+  useEffect(() => {
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        if (cmdOpen) { setCmdOpen(false); return }
+        if (drawerOpen) setDrawerOpen(false)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen(v => !v)
+        return
+      }
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = String(document.activeElement?.tagName || '').toLowerCase()
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !document.activeElement?.isContentEditable) {
+          e.preventDefault()
+          setCmdOpen(true)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [drawerOpen, cmdOpen])
+
   const user = useStore(s => s.user)
   const storeConfig = useStore(s => s.config)
-  const standalone = !!admin
-  const me = admin || user
+  const effectiveAdmin = currentAdmin || admin || (user?.admin ? user : null)
+  const standalone = !!(currentAdmin || admin)
+  const me = effectiveAdmin
   const openSheet = useUI(s => s.openSheet)
   const [users, setUsers] = useState(null)
-  const [usersErr, setUsersErr] = useState(null)   // why the last load failed, until one succeeds
+  const [usersErr, setUsersErr] = useState(null)
   const [invites, setInvites] = useState(null)
   const [inviteOnly, setInviteOnly] = useState(false)
   const [dataView, setDataView] = useState(false)
   const [trainersOn, setTrainersOn] = useState(false)
-  const [tick, setTick] = useState(0)          // the ↻ button; the activity log listens to it
+  const [tick, setTick] = useState(0)
 
-  // A failed load, or an answer without a list, used to leave the page on "Loading…" for good —
-  // with a toast every 15 seconds from the poll, or with nothing at all when the answer was
-  // someone else's page. It says so where the list would be instead, and the poll (or ↻) keeps
-  // trying; a list that did load stays up, marked as the last one that came through.
+  // Every navigation item is a real section page. Start it at the top so switching sections
+  // never leaves the administrator halfway down the previous section.
+  useEffect(() => {
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [activeModule])
+
   const loadUsers = () => api('/api/admin/users')
     .then(d => {
       if (!Array.isArray(d?.users)) throw new Error(adminT('The server answered without a list of users.'))
@@ -671,352 +764,435 @@ export default function Admin({ admin = null, onLogout = null, onAdminChange = n
     })
     .catch(e => setUsersErr(e.message || adminT('Failed to load')))
   const loadInvites = () => api('/api/admin/invites').then(d => setInvites(d.invites)).catch(() => {})
-  // poll every 15s so the "training now" section stays live without a manual refresh
-  useEffect(() => { if (!me?.admin) return; loadUsers(); loadInvites(); const iv = setInterval(loadUsers, 15000); return () => clearInterval(iv) }, [me?.admin])
-  if (!me?.admin) return null
+  const canLoad = !!me && (standalone || !!me.admin)
+  useEffect(() => { if (!canLoad) return; loadUsers(); loadInvites(); const iv = setInterval(loadUsers, 15000); return () => clearInterval(iv) }, [canLoad])
+  if (!canLoad) return null
 
-  // From the list rather than the stored session, which may predate a handover.
-  const viewerOwner = standalone ? !!admin.owner : !!(users || []).find(u => u.id === me.id)?.owner
-  const openUser = id => openSheet(close => <UserDetail id={id} viewerOwner={viewerOwner} viewerId={me?.id ?? null} standalone={standalone} onChanged={loadUsers} close={close} />)
+  const viewerOwner = standalone ? !!(effectiveAdmin?.owner || effectiveAdmin?.role === 'super_admin') : !!(users || []).find(u => u.id === me.id)?.owner
+  const openUser = id => openSheet(close => <UserDetail id={id} viewerOwner={viewerOwner} viewerId={me?.id ?? null} standalone={standalone} onChanged={() => { loadUsers(); setTick(n => n + 1) }} close={close} />)
   const liveUsers = (users || []).filter(u => u.live)
   const syncedCount = (users || []).filter(u => u.lastSync && Date.now() - u.lastSync < 7 * 86400000).length
-  const disabledCount = (users || []).filter(u => u.disabled).length
   const openInvites = (invites || []).filter(i => !i.usedBy).length
   const activeModules = [!!storeConfig?.coach, oidcOn(storeConfig), !!libraryOf(storeConfig), trainersOn].filter(Boolean).length
 
-  const needle = userQuery.trim().toLowerCase()
-  const filteredUsers = needle
-    ? (users || []).filter(u => String(u.name || '').toLowerCase().includes(needle) || String(u.email || '').toLowerCase().includes(needle))
-    : (users || [])
-
-  const sections = [
+  const navGroups = [
     {
-      id: 'users',
-      icon: 'personCircle',
-      label: adminT('Users'),
-      title: adminT('People & Live Sessions'),
-      desc: adminT('Active workouts, synced profiles, roles, and account support.'),
-      badge: users ? users.length : null,
+      id: 'core',
+      title: adminT('Core'),
+      items: [
+        { id: 'overview', icon: 'grid', label: adminT('Dashboard Overview'), badge: null },
+      ],
     },
     {
-      id: 'invites',
-      icon: 'link',
-      label: adminT('Access'),
-      title: adminT('Invites & Portal Security'),
-      desc: adminT('One-time sign-up codes and standalone Admin Portal credentials.'),
-      badge: invites ? openInvites : null,
+      id: 'people',
+      title: adminT('People & Access'),
+      items: [
+        { id: 'users', icon: 'personCircle', label: adminT('Users'), badge: users ? users.length : null },
+        { id: 'contacts', icon: 'envelope', label: adminT('Contact Verification'), badge: null },
+        { id: 'portal', icon: 'link', label: adminT('Invites & Portal Auth'), badge: invites ? openInvites : null },
+        { id: 'auth', icon: 'key', label: adminT('Auth Policy & Sessions'), badge: null },
+      ],
     },
     {
-      id: 'modules',
-      icon: 'sparkles',
-      label: adminT('Modules'),
-      title: adminT('AI Coach & Add-ons'),
-      desc: adminT('AI Coach setup, identity provider, community library, and gyms.'),
-      badge: activeModules || null,
+      id: 'billing',
+      title: adminT('Billing & Messaging'),
+      items: [
+        { id: 'notifications', icon: 'bell', label: adminT('Notification Services'), badge: null },
+        { id: 'campaigns', icon: 'chat', label: adminT('Announcements & Campaigns'), badge: null },
+        { id: 'subscriptions', icon: 'crown', label: adminT('Subscriptions & Plans'), badge: null },
+        { id: 'payments', icon: 'calculator', label: adminT('Payments & Transactions'), badge: null },
+      ],
     },
     {
-      id: 'notifications',
-      icon: 'bell',
-      label: adminT('Notifications'),
-      title: adminT('Notification Services'),
-      desc: adminT('Provider settings, transactional templates, delivery history, trial and subscription controls.'),
-      badge: null,
+      id: 'training',
+      title: adminT('Training & AI'),
+      items: [
+        { id: 'modules', icon: 'sparkles', label: adminT('AI Coach & Add-ons'), badge: activeModules || null },
+        { id: 'exercises', icon: 'dumbbell', label: adminT('Exercise Catalogue'), badge: null },
+        { id: 'workouts', icon: 'calendar', label: adminT('Workouts & Programs'), badge: null },
+      ],
     },
     {
-      id: 'audit',
-      icon: 'history',
-      label: adminT('Activity'),
-      title: adminT('Audit & Privacy'),
-      desc: adminT('Authentication history, admin changes, and server data policy.'),
-      badge: null,
+      id: 'insights',
+      title: adminT('Insights & Brand'),
+      items: [
+        { id: 'analytics', icon: 'chartLine', label: adminT('Usage Analytics & Reports'), badge: null },
+        { id: 'settings', icon: 'gear', label: adminT('App & Brand Settings'), badge: null },
+      ],
     },
     {
-      id: 'analytics',
-      icon: 'chartLine',
-      label: adminT('Analytics'),
-      title: adminT('Usage analytics'),
-      desc: adminT('Aggregate usage, subscriptions, notifications, and backend readiness from saved records.'),
-      badge: null,
+      id: 'governance',
+      title: adminT('Governance & Ops'),
+      items: [
+        { id: 'audit', icon: 'history', label: adminT('Audit & Privacy'), badge: null },
+        { id: 'roles', icon: 'shield', label: adminT('Roles & Permissions'), badge: null },
+        { id: 'security', icon: 'lock', label: adminT('Security Center'), badge: null },
+        { id: 'backups', icon: 'folder', label: adminT('Backups & DB Health'), badge: null },
+      ],
     },
   ]
 
-  const goSection = idx => setSectionIdx(Math.max(0, Math.min(sections.length - 1, idx)))
-  const onNavKeyDown = e => {
-    if (e.key === 'ArrowRight') { e.preventDefault(); goSection(sectionIdx + 1) }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); goSection(sectionIdx - 1) }
-  }
-  const onTouchStart = e => {
-    if (e.target.closest('input, textarea, select') || !e.touches?.[0]) return
-    touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
-  }
-  const onTouchEnd = e => {
-    const start = touchStart.current
-    touchStart.current = null
-    if (!start || !e.changedTouches?.[0]) return
-    const dx = e.changedTouches[0].clientX - start.x
-    const dy = e.changedTouches[0].clientY - start.y
-    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      goSection(sectionIdx + (dx < 0 ? 1 : -1))
+  const allNavItems = navGroups.flatMap(g => g.items.map(item => ({ ...item, groupTitle: g.title })))
+  const currentNav = allNavItems.find(item => item.id === activeModule) || allNavItems[0]
+
+  const navNeedle = navQuery.trim().toLowerCase()
+  const filteredGroups = navNeedle
+    ? navGroups
+        .map(g => ({
+          ...g,
+          items: g.items.filter(i => i.label.toLowerCase().includes(navNeedle) || i.id.includes(navNeedle) || g.title.toLowerCase().includes(navNeedle)),
+        }))
+        .filter(g => g.items.length > 0)
+    : navGroups
+
+  const cmdNeedle = cmdQuery.trim().toLowerCase()
+  const cmdItems = cmdNeedle
+    ? allNavItems.filter(i => i.label.toLowerCase().includes(cmdNeedle) || i.id.includes(cmdNeedle) || i.groupTitle.toLowerCase().includes(cmdNeedle))
+    : allNavItems
+
+  const navigateModule = id => {
+    setActiveModule(id)
+    setDrawerOpen(false)
+    setCmdOpen(false)
+    setCmdQuery('')
+    if (standalone && typeof window !== 'undefined') {
+      const target = '#/' + id
+      if (window.location.hash !== target) window.location.hash = target
     }
   }
 
-  const openSecurity = () => openSheet(close => <AdminSecuritySheet admin={admin} onAdminChange={onAdminChange} close={close} />)
-
-  const secBanner = s => (
-    <div className="adm-sec-banner">
-      <div className="adm-sec-banner-main">
-        <div className="adm-sec-ic" aria-hidden="true"><Icon name={s.icon} /></div>
-        <div>
-          <h2>{s.title}</h2>
-          <p>{s.desc}</p>
-        </div>
-      </div>
-    </div>
-  )
+  const openSecurity = () => openSheet(close => <AdminSecuritySheet admin={effectiveAdmin} onAdminChange={onAdminChange} close={close} />)
 
   const hasBack = (window.history.state?.idx || 0) > 0
+  const pageTitle = activeModule === 'overview'
+    ? (standalone ? adminT('GymOn Admin') : adminT('Admin'))
+    : currentNav.label
+
+  const dockItems = [
+    { id: 'overview', icon: 'grid', label: adminT('Overview') },
+    { id: 'users', icon: 'personCircle', label: adminT('Users') },
+    { id: 'subscriptions', icon: 'crown', label: adminT('Plans') },
+    { id: 'payments', icon: 'calculator', label: adminT('Payments') },
+  ]
+
+  const onDrawerTouchStart = e => {
+    drawerTouchY.current = e.touches?.[0]?.clientY ?? null
+  }
+  const onDrawerTouchEnd = e => {
+    const startY = drawerTouchY.current
+    drawerTouchY.current = null
+    if (startY == null) return
+    const endY = e.changedTouches?.[0]?.clientY
+    if (endY != null && endY - startY > 48) setDrawerOpen(false)
+  }
+
   return <div className="narrow adm-shell">
-    <div className="adm-banner">
+    <header className="adm-banner">
       <div className="adm-banner-main">
+        <button
+          type="button"
+          className="adm-drawer-toggle"
+          onClick={() => setDrawerOpen(v => !v)}
+          aria-label={adminT('Toggle navigation menu')}
+          aria-expanded={drawerOpen}
+        >
+          <MenuGlyph />
+        </button>
         {standalone
-          ? <BrandMark height={32} />
+          ? <BrandMark height={26} />
           : <button className="iconbtn" data-back={(hasBack ? pathBefore() : null) || '/settings/account'}
               onClick={() => hasBack ? nav(-1) : nav('/settings/account', { replace: true })} aria-label={adminT("Back")}><Icon name="chevronLeft" /></button>}
         <div className="adm-banner-meta">
           <div className="adm-banner-title">
-            <h1>{standalone ? adminT('GymOn Admin') : adminT("Admin")}</h1>
-            <span className="adm-pill ok">{adminT('Online')}</span>
-          </div>
-          <div className="adm-subline">
-            {standalone ? `${admin.username || adminT('admin')} · ` : ''}
-            {users ? adminT('{0} users · {1} synced this week', users.length, syncedCount) : usersErr ? adminT("Could not load") : adminT("Loading…")}
+            <h1>{pageTitle}</h1>
           </div>
         </div>
       </div>
       <div className="adm-banner-actions">
+        <button type="button" className="adm-cmd-btn" onClick={() => setCmdOpen(true)} aria-label={adminT('Quick jump to section')}>
+          <Icon name="magnifier" />
+          <span className="adm-cmd-btn-t">{adminT('Jump')}</span>
+          <kbd aria-hidden="true">⌘K</kbd>
+        </button>
         {standalone && (
-          <button className="iconbtn" onClick={openSecurity} aria-label={adminT('Admin security')} title={adminT('Admin security')}>
+          <button type="button" className="iconbtn" onClick={openSecurity} aria-label={adminT('Admin security')} title={adminT('Admin security')}>
             <Icon name="lock" />
           </button>
         )}
-        <button className="iconbtn" onClick={() => { loadUsers(); loadInvites(); setTick(n => n + 1) }} aria-label={adminT("refresh")}><Icon name="reset" /></button>
+        <button type="button" className="iconbtn" onClick={() => { loadUsers(); loadInvites(); setTick(n => n + 1) }} aria-label={adminT("refresh")}><Icon name="reset" /></button>
         {standalone && onLogout && (
-          <Button size="sm" onClick={onLogout}>{adminT('Sign out')}</Button>
+          <button type="button" className="iconbtn adm-logout-btn" onClick={onLogout} aria-label={adminT('Sign out')} title={adminT('Sign out')}>
+            <Icon name="signOut" />
+            <span className="adm-logout-label">{adminT('Sign out')}</span>
+          </button>
         )}
       </div>
-    </div>
+    </header>
 
-    {usersErr && <div className="card" role="alert" style={{ borderColor: 'var(--red)', marginBottom: 12 }}>
-      <div className="row between"><h2 style={{ margin: 0 }}>{users ? adminT('The last update failed') : adminT('Could not load the users')}</h2>
-        <Button size="sm" icon="reset" onClick={loadUsers}>{adminT('Try again')}</Button></div>
-      <div className="adm-lead" style={{ marginBottom: 0 }}>
-        {usersErr} {users ? adminT('The list below is the last one that loaded.') : adminT('It tries again every 15 seconds.')}
-      </div>
-    </div>}
+    {drawerOpen && <div className="adm-drawer-backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
 
-    <div className="adm-kpi-grid">
-      <button type="button" className="adm-kpi" onClick={() => goSection(0)}>
-        <div className="adm-kpi-top"><span>{adminT('Users')}</span><Icon name="personCircle" /></div>
-        <div className="adm-kpi-val">{users ? users.length : '–'}</div>
-      </button>
-      <button type="button" className={'adm-kpi' + (liveUsers.length ? ' live' : '')} onClick={() => goSection(0)}>
-        <div className="adm-kpi-top">
-          <span>{adminT('Training now')}</span>
-          {liveUsers.length ? <span className="adm-live-dot" aria-hidden="true" /> : <Icon name="bolt" />}
+    <div className="adm-layout">
+      <aside
+        className={'adm-sidebar adm-drawer' + (drawerOpen ? ' open' : '')}
+        aria-label={adminT('Admin navigation')}
+        onTouchStart={onDrawerTouchStart}
+        onTouchEnd={onDrawerTouchEnd}
+      >
+        <div className="adm-drawer-grip" aria-hidden="true" />
+        <div className="adm-drawer-head">
+          <div className="adm-drawer-head-meta">
+            <span className="adm-drawer-head-title">{adminT('Admin console')}</span>
+            <div className="adm-drawer-status">
+              <span className="adm-pill ok">{adminT('Online')}</span>
+              {standalone && effectiveAdmin?.role && <span className="adm-pill acc">{roleLabel(effectiveAdmin.role)}</span>}
+              <span className="adm-drawer-count">
+                {users ? adminT('{0} users · {1} synced this week', users.length, syncedCount) : usersErr ? adminT("Could not load") : adminT("Loading…")}
+              </span>
+            </div>
+          </div>
+          <button type="button" className="iconbtn adm-drawer-close" onClick={() => setDrawerOpen(false)} aria-label={adminT('Close navigation menu')}>
+            <Icon name="xmark" />
+          </button>
         </div>
-        <div className="adm-kpi-val">{users ? liveUsers.length : '–'}</div>
-      </button>
-      <button type="button" className="adm-kpi" onClick={() => goSection(0)}>
-        <div className="adm-kpi-top"><span>{adminT('Synced 7 days')}</span><Icon name="chartLine" /></div>
-        <div className="adm-kpi-val">{users ? syncedCount : '–'}</div>
-      </button>
-      <button type="button" className="adm-kpi" onClick={() => goSection(0)}>
-        <div className="adm-kpi-top"><span>{adminT('Disabled')}</span><Icon name="shield" /></div>
-        <div className="adm-kpi-val">{users ? disabledCount : '–'}</div>
-      </button>
-    </div>
-
-    <div className="adm-slider" role="region" aria-label={adminT('Admin sections')}>
-      <div className="adm-slider-bar" onKeyDown={onNavKeyDown}>
-        <div className="adm-tabs" role="tablist" aria-label={adminT('Admin sections')}>
-          {sections.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              role="tab"
-              aria-selected={i === sectionIdx}
-              data-slide-tab={s.id}
-              className={'adm-tab' + (i === sectionIdx ? ' on' : '')}
-              onClick={() => goSection(i)}
-            >
-              <Icon name={s.icon} />
-              <span>{s.label}</span>
-              {s.badge !== null && s.badge !== undefined && <span className="adm-tab-badge">{s.badge}</span>}
+        <div className="adm-nav-search">
+          <Icon name="magnifier" />
+          <input
+            type="search"
+            value={navQuery}
+            onChange={e => setNavQuery(e.target.value)}
+            placeholder={adminT('Filter modules…')}
+            aria-label={adminT('Filter navigation modules')}
+          />
+          {navQuery && (
+            <button type="button" className="adm-search-clear" onClick={() => setNavQuery('')} aria-label={adminT('Clear filter')}>
+              <Icon name="xmark" />
             </button>
+          )}
+        </div>
+        <nav className="adm-nav-groups">
+          {filteredGroups.map(group => (
+            <div key={group.id} className="adm-nav-group">
+              <div className="adm-nav-group-t">{group.title}</div>
+              {group.items.map(item => {
+                const isActive = activeModule === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-nav-item={item.id}
+                    className={'adm-nav-item' + (isActive ? ' on' : '')}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => navigateModule(item.id)}
+                  >
+                    <Icon name={item.icon} />
+                    <span className="adm-nav-item-label">{item.label}</span>
+                    {item.badge !== null && item.badge !== undefined && <span className="adm-nav-badge">{item.badge}</span>}
+                  </button>
+                )
+              })}
+            </div>
           ))}
-        </div>
-        <div className="adm-slider-nav">
-          <button
-            type="button"
-            className="adm-nav-btn"
-            aria-label={adminT('Previous section')}
-            disabled={sectionIdx === 0}
-            onClick={() => goSection(sectionIdx - 1)}
-          >
-            <Icon name="chevronLeft" />
-          </button>
-          <button
-            type="button"
-            className="adm-nav-btn"
-            aria-label={adminT('Next section')}
-            disabled={sectionIdx === sections.length - 1}
-            onClick={() => goSection(sectionIdx + 1)}
-          >
-            <Icon name="chevronRight" />
-          </button>
-        </div>
-      </div>
-
-      <div className="adm-slider-viewport" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-        <div className="adm-slider-track" style={{ transform: `translateX(-${sectionIdx * 100}%)` }}>
-          {/* Slide 1: Users & Live Activity */}
-          <section className={'adm-slide' + (sectionIdx === 0 ? ' active' : '')} data-slide="users" aria-hidden={sectionIdx !== 0}>
-            {secBanner(sections[0])}
-            {liveUsers.length > 0 && <div className="card" style={{ borderColor: 'var(--acc)' }}>
-              <h2 className="row" style={{ margin: '0 0 2px', gap: 6 }}><Icon name="dot" style={{ fontSize: 10, color: 'var(--green)' }} />{adminT('Training now')}</h2>
-              <div className="adm-lead">{adminT('Sessions running at this moment. Tap a name for details.')}</div>
-              {liveUsers.map(u => <div key={u.id} className="row between" style={{ padding: '8px 2px', borderBottom: 'var(--hair) solid var(--sep)' }} onClick={() => openUser(u.id)}>
-                <div><div className="small" style={{ fontWeight: 600 }}>{u.name}</div>
-                  <div className="dim" style={{ fontSize: 'var(--fs-caption2)' }}>{u.live.name ? u.live.name + ' · ' + adminT('exercise {0} of {1}', u.live.exIdx, u.live.exTotal) + ' · ' + adminT('{0}/{1} sets', u.live.setsDone, u.live.setsTotal) : adminT("a session is running")}</div></div>
-                <span className="adm-pill acc">{dur(Date.now() - u.live.startedAt)}</span>
-              </div>)}
-            </div>}
-
-            <div className="card">
-              <div className="row between">
-                <h2 style={{ margin: 0 }}>{adminT('Users')}</h2>
-                {users && <span className="adm-pill">{users.length}</span>}
-              </div>
-              <div className="adm-lead">{adminT('Everyone with a profile on this instance.')}</div>
-              {users && users.length > 0 && (
-                <div className="adm-search">
-                  <Icon name="magnifier" />
-                  <input
-                    value={userQuery}
-                    onChange={e => setUserQuery(e.target.value)}
-                    placeholder={adminT('Filter users')}
-                    aria-label={adminT('Filter users')}
-                  />
-                  {userQuery && (
-                    <button type="button" className="adm-search-clear" aria-label={adminT('Clear search')} onClick={() => setUserQuery('')}>
-                      <Icon name="xmark" />
-                    </button>
-                  )}
-                </div>
-              )}
-              <div className="list">
-                {filteredUsers.map(u => <div key={u.id} className="item" onClick={() => openUser(u.id)} style={u.disabled ? { opacity: .55 } : null}>
-                  <div className="grow"><div className="tt">{u.live && <Icon name="dot" style={{ fontSize: 9, color: 'var(--green)', display: 'inline-block', marginInlineEnd: 5 }} />}{u.name} {u.admin && <span className="adm-pill acc" style={{ marginInlineStart: 4 }}>{u.owner ? adminT("owner") : adminT("admin")}</span>}{u.disabled && <span className="adm-pill bad" style={{ marginInlineStart: 4 }}>{adminT("disabled")}</span>}</div>
-                    <div className="ss">{u.live ? adminT('training now') + (u.live.name ? ' · ' + u.live.name : '') : adminT('{0} workouts', u.workouts) + (u.lastWorkout ? ' · ' + adminT('last') + ' ' + fmtDate(u.lastWorkout) : '') + ' · ' + adminT('last sync') + ' ' + rel(u.lastSync)}</div>
-                    {u.email && <div className="ss" title={adminT("sign-in e-mail")}>{u.email}</div>}</div>
-                  {u.hasPush && <Icon name="bell" title={adminT("push notifications on")} style={{ fontSize: 'var(--fs-subhead)', color: 'var(--label-3)' }} />}<Icon name="chevronRight" className="chev" />
-                </div>)}
-                {users && !users.length && <div className="adm-empty">{adminT('No users yet.')}</div>}
-                {users && users.length > 0 && !filteredUsers.length && <div className="adm-empty">{adminT('No matching users.')}</div>}
+          {!filteredGroups.length && <div className="adm-empty">{adminT('No matching modules.')}</div>}
+        </nav>
+        {standalone && (
+          <div className="adm-sidebar-foot">
+            <div className="adm-sidebar-op">
+              <span className="adm-live-dot" aria-hidden="true" />
+              <div>
+                <b>{effectiveAdmin?.username || adminT('admin')}</b>
+                <small>{roleLabel(effectiveAdmin?.role)}</small>
               </div>
             </div>
-          </section>
+            <a href="./" className="adm-sidebar-link">{adminT('User App')} →</a>
+          </div>
+        )}
+      </aside>
 
-          {/* Slide 2: Access, Invites & Standalone Security */}
-          <section className={'adm-slide' + (sectionIdx === 1 ? ' active' : '')} data-slide="invites" aria-hidden={sectionIdx !== 1}>
-            {secBanner(sections[1])}
-            {standalone && (
-              <div className="card">
-                <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <h2 style={{ margin: 0 }}>{adminT('Portal credentials')}</h2>
-                  <span className="adm-pill acc">{adminT('Signed in as {0}', admin.username || adminT('admin'))}</span>
-                </div>
-                <div className="adm-lead">
-                  {adminT('Manage the passkeys and backup password used to sign in to this standalone Admin Portal.')}
-                </div>
-                <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
-                  <span className="adm-pill">{adminT('{0} passkeys', admin.passkeyCount || 0)}</span>
-                  <span className={'adm-pill ' + (admin.hasPassword ? 'ok' : 'warn')}>
-                    {admin.hasPassword ? adminT('Backup password on') : adminT('Passkey-only')}
-                  </span>
-                </div>
-                <Button type="button" variant="primary" icon="key" onClick={openSecurity}>
-                  {adminT('Manage passkeys & password')}
-                </Button>
-              </div>
-            )}
-            <InvitesCard invites={invites} reload={loadInvites} inviteOnly={inviteOnly} />
-          </section>
+      <main className="adm-main" data-active-module={activeModule} key={activeModule}>
+        <div className="adm-crumb" aria-label={adminT('Current section')}>
+          <span className="adm-crumb-path">{currentNav.groupTitle} <b>/</b> {currentNav.label}</span>
+          {standalone && <span className="adm-crumb-hash">#/{activeModule}</span>}
+        </div>
+        {activeModule !== 'overview' && <div className="adm-page-return">
+          <div><span className="adm-page-kicker">{currentNav.groupTitle}</span><strong>{currentNav.label}</strong></div>
+          <Button size="sm" icon="chevronLeft" onClick={() => navigateModule('overview')}>{adminT('Dashboard')}</Button>
+        </div>}
+        {usersErr && <div className="card" role="alert" style={{ borderColor: 'var(--red)', marginBottom: 12 }}>
+          <div className="row between"><h2 style={{ margin: 0 }}>{users ? adminT('The last update failed') : adminT('Could not load the users')}</h2>
+            <Button size="sm" icon="reset" onClick={loadUsers}>{adminT('Try again')}</Button></div>
+          <div className="adm-lead" style={{ marginBottom: 0 }}>
+            {usersErr} {users ? adminT('The list below is the last one that loaded.') : adminT('It tries again every 15 seconds.')}
+          </div>
+        </div>}
 
-          {/* Slide 3: AI Coach, OIDC, Community Library & Gyms */}
-          <section className={'adm-slide' + (sectionIdx === 2 ? ' active' : '')} data-slide="modules" aria-hidden={sectionIdx !== 2}>
-            {secBanner(sections[2])}
-            {/* The Coach setup. Renders nothing at all unless the instance offers the Coach, so an admin
-                page on a box that never enabled it is byte-for-byte the page it was before. */}
-            <div ref={coachRef} className="adm-coach-anchor"><AdminCoach /></div>
-            {/* Sign-in with an identity provider; nothing without OIDC_ISSUER. */}
-            <AdminOidc />
-            {/* The community library's moderation (AdminCommunity.jsx); nothing without LIBRARY=on. */}
-            <AdminCommunity tick={tick} />
-            {trainersOn && <GymsCard users={users || []} tick={tick} />}
-            {!activeModules && (
-              <div className="card">
-                <h2 style={{ margin: '0 0 4px' }}>{adminT('Optional server modules')}</h2>
-                <div className="adm-lead" style={{ marginBottom: 0 }}>
-                  {adminT('No optional add-on modules are enabled right now. Configure AI Coach, OIDC sign-in, Community Library, or Trainer Gyms in the server environment to unlock controls here.')}
-                </div>
-              </div>
-            )}
-          </section>
+        {activeModule === 'overview' && <AdminOverview onOpenUser={openUser} onNavigate={navigateModule} tick={tick} />}
 
-          {/* Slide 4: notification services, transactional templates, delivery history and subscriptions */}
-          <section className={'adm-slide' + (sectionIdx === 3 ? ' active' : '')} data-slide="notifications" aria-hidden={sectionIdx !== 3}>
-            {secBanner(sections[3])}
-            {sectionIdx === 3 && <AdminNotifications />}
-          </section>
+        {activeModule === 'users' && <>
+          {liveUsers.length > 0 && <div className="card" style={{ borderColor: 'var(--acc)', marginBottom: 12 }}>
+            <h2 className="row" style={{ margin: '0 0 2px', gap: 6 }}><Icon name="dot" style={{ fontSize: 10, color: 'var(--green)' }} />{adminT('Training now')}</h2>
+            <div className="adm-lead">{adminT('Sessions running at this moment. Tap a name for details.')}</div>
+            {liveUsers.map(u => <div key={u.id} className="row between" style={{ padding: '8px 2px', borderBottom: 'var(--hair) solid var(--sep)' }} onClick={() => openUser(u.id)}>
+              <div><div className="small" style={{ fontWeight: 600 }}>{u.name}</div>
+                <div className="dim" style={{ fontSize: 'var(--fs-caption2)' }}>{u.live.name ? u.live.name + ' · ' + adminT('exercise {0} of {1}', u.live.exIdx, u.live.exTotal) + ' · ' + adminT('{0}/{1} sets', u.live.setsDone, u.live.setsTotal) : adminT("a session is running")}</div></div>
+              <span className="adm-pill acc">{dur(Date.now() - u.live.startedAt)}</span>
+            </div>)}
+          </div>}
 
-          {/* Slide 5: Audit Log & Privacy Policy */}
-          <section className={'adm-slide' + (sectionIdx === 4 ? ' active' : '')} data-slide="audit" aria-hidden={sectionIdx !== 4}>
-            {secBanner(sections[4])}
-            <AuditCard tick={tick} owner={viewerOwner} />
-            <div className="card">
-              <h2 style={{ margin: '0 0 4px' }}>{adminT('Data access & privacy')}</h2>
-              <div className="adm-intro" style={{ margin: 0 }}>
-                {adminT("Everything about running this instance: who uses it, how they get in, the AI Coach, and what has happened on it.")}
-                {dataView
-                  ? adminT("ADMIN_DATA_VIEW is on, so you can open people’s workouts and weigh-ins. Every look lands in the activity log and in their own sharing log, so be the admin you would want.")
-                  : adminT("You run this server. Training data belongs to the people who logged it, so here you see counts, not workouts. It is readable on disk, not in the app.")}
-              </div>
+          <div className="card">
+            <div className="row between">
+              <h2 style={{ margin: 0 }}>{adminT('Users')}</h2>
+              {users && <span className="adm-pill">{users.length}</span>}
             </div>
-          </section>
+            <div className="adm-lead">{adminT('Everyone with a profile on this instance.')}</div>
+            <AdminUsers users={users} openUser={openUser} />
+          </div>
+        </>}
 
-          {/* Slide 6: Aggregate usage analytics and explicit integration boundaries. */}
-          <section className={'adm-slide' + (sectionIdx === 5 ? ' active' : '')} data-slide="analytics" aria-hidden={sectionIdx !== 5}>
-            {secBanner(sections[5])}
-            {sectionIdx === 5 && <AdminAnalytics />}
-          </section>
-        </div>
-      </div>
+        {activeModule === 'contacts' && <AdminContactsPanel tick={tick} onOpenUser={openUser} />}
 
-      <div className="adm-slider-footer">
-        <div className="adm-dots">
-          {sections.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              className={'adm-dot' + (i === sectionIdx ? ' on' : '')}
-              aria-label={adminT('Go to {0}', s.label)}
-              onClick={() => goSection(i)}
-            />
-          ))}
-        </div>
-        <span>{adminT('Page {0} of {1}', sectionIdx + 1, sections.length)} · {adminT('Swipe or use arrows to switch sections')}</span>
-      </div>
+        {activeModule === 'portal' && <>
+          {standalone && (
+            <div className="card" style={{ marginBottom: 12 }}>
+              <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0 }}>{adminT('Portal credentials')}</h2>
+                <span className="adm-pill acc">{adminT('Signed in as {0}', effectiveAdmin?.username || adminT('admin'))}</span>
+              </div>
+              <div className="adm-lead">
+                {adminT('Manage the passkeys and backup password used to sign in to this standalone Admin Portal.')}
+              </div>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                <span className="adm-pill">{adminT('{0} passkeys', effectiveAdmin?.passkeyCount || 0)}</span>
+                <span className={'adm-pill ' + (effectiveAdmin?.hasPassword ? 'ok' : 'warn')}>
+                  {effectiveAdmin?.hasPassword ? adminT('Backup password on') : adminT('Passkey-only')}
+                </span>
+              </div>
+              <Button type="button" variant="primary" icon="key" onClick={openSecurity}>
+                {adminT('Manage passkeys & password')}
+              </Button>
+            </div>
+          )}
+          <InvitesCard invites={invites} reload={loadInvites} inviteOnly={inviteOnly} />
+        </>}
+
+        {activeModule === 'auth' && <AdminAuthPanel users={users} tick={tick} onOpenUser={openUser} />}
+
+        {activeModule === 'modules' && <>
+          <div className="adm-addon-tabs" role="tablist" aria-label={adminT('Add-on settings')}>
+            {[
+              { id: 'coach', icon: 'sparkles', label: adminT('AI Coach') },
+              { id: 'signin', icon: 'key', label: adminT('Sign-in') },
+              { id: 'community', icon: 'personCircle', label: adminT('Community') },
+              { id: 'gyms', icon: 'dumbbell', label: adminT('Trainer Gyms') },
+            ].map(tab => <button key={tab.id} type="button" role="tab" aria-selected={addonScreen === tab.id}
+              aria-controls={`adm-addon-${tab.id}`} className={'adm-addon-tab' + (addonScreen === tab.id ? ' on' : '')}
+              onClick={() => setAddonScreen(tab.id)}><Icon name={tab.icon} /><span>{tab.label}</span></button>)}
+          </div>
+          <section id={`adm-addon-${addonScreen}`} role="tabpanel" className="adm-addon-screen">
+            {addonScreen === 'coach' && <div ref={coachRef} className="adm-coach-anchor"><AdminCoach /></div>}
+            {addonScreen === 'signin' && <AdminOidc />}
+            {addonScreen === 'community' && <AdminCommunity tick={tick} />}
+            {addonScreen === 'gyms' && (trainersOn
+              ? <GymsCard users={users || []} tick={tick} />
+              : <div className="card"><h2 style={{ margin: '0 0 4px' }}>{adminT('Trainer Gyms')}</h2><div className="adm-lead" style={{ marginBottom: 0 }}>{adminT('Trainer Gyms are not enabled on this server. Set the trainer module configuration to open this section.')}</div></div>)}
+          </section>
+          {!activeModules && <div className="adm-addon-note">{adminT('Optional add-ons are controlled by server configuration. Choose a section above to view its settings or setup requirements.')}</div>}
+        </>}
+
+        {activeModule === 'exercises' && <AdminExercisesPanel tick={tick} />}
+        {activeModule === 'workouts' && <AdminWorkoutsPanel tick={tick} />}
+
+        {activeModule === 'notifications' && <AdminNotifications />}
+        {activeModule === 'campaigns' && <AdminCampaignsPanel users={users} tick={tick} />}
+        {activeModule === 'subscriptions' && <AdminSubscriptionsPanel users={users} tick={tick} onChanged={loadUsers} onOpenUser={openUser} />}
+        {activeModule === 'payments' && <AdminPaymentsPanel users={users} tick={tick} onOpenUser={openUser} onChanged={loadUsers} />}
+
+        {activeModule === 'audit' && <>
+          <AuditCard tick={tick} owner={viewerOwner} />
+          <div className="card" style={{ marginTop: 12 }}>
+            <h2 style={{ margin: '0 0 4px' }}>{adminT('Data access & privacy')}</h2>
+            <div className="adm-intro" style={{ margin: 0 }}>
+              {adminT("Everything about running this instance: who uses it, how they get in, the AI Coach, and what has happened on it.")}
+              {dataView
+                ? adminT("ADMIN_DATA_VIEW is on, so you can open people’s workouts and weigh-ins. Every look lands in the activity log and in their own sharing log, so be the admin you would want.")
+                : adminT("You run this server. Training data belongs to the people who logged it, so here you see counts, not workouts. It is readable on disk, not in the app.")}
+            </div>
+          </div>
+        </>}
+
+        {activeModule === 'roles' && <AdminRolesPanel currentAdmin={effectiveAdmin} tick={tick} />}
+        {activeModule === 'security' && <AdminSecurityPanel tick={tick} />}
+        {activeModule === 'backups' && <AdminBackupsPanel tick={tick} currentAdmin={effectiveAdmin} />}
+
+        {activeModule === 'analytics' && <AdminAnalytics />}
+        {activeModule === 'settings' && <AdminSettingsPanel tick={tick} onSaved={() => { loadUsers(); setTick(n => n + 1) }} />}
+      </main>
     </div>
+
+    <nav className="adm-mobile-dock" aria-label={adminT('Quick navigation')}>
+      {dockItems.map(item => {
+        const active = activeModule === item.id
+        return (
+          <button
+            key={item.id}
+            type="button"
+            data-dock-item={item.id}
+            className={'adm-dock-btn' + (active ? ' on' : '')}
+            onClick={() => navigateModule(item.id)}
+          >
+            <Icon name={item.icon} />
+            <span>{item.label}</span>
+          </button>
+        )
+      })}
+      <button
+        type="button"
+        data-dock-item="more"
+        className={'adm-dock-btn' + (drawerOpen ? ' on' : '')}
+        onClick={() => setDrawerOpen(v => !v)}
+      >
+        <MenuGlyph />
+        <span>{adminT('Menu')}</span>
+      </button>
+    </nav>
+
+    {cmdOpen && (
+      <div className="adm-cmd-backdrop" role="dialog" aria-modal="true" aria-label={adminT('Quick jump to section')} onClick={e => { if (e.target === e.currentTarget) setCmdOpen(false) }}>
+        <div className="adm-cmd-dialog">
+          <div className="adm-cmd-input-row">
+            <Icon name="magnifier" />
+            <input
+              autoFocus
+              type="search"
+              value={cmdQuery}
+              onChange={e => setCmdQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && cmdItems.length > 0) navigateModule(cmdItems[0].id)
+              }}
+              placeholder={adminT('Jump to any admin section…')}
+              aria-label={adminT('Search admin sections')}
+            />
+            <button type="button" className="iconbtn" onClick={() => setCmdOpen(false)} aria-label={adminT('Close')}>
+              <Icon name="xmark" />
+            </button>
+          </div>
+          <div className="adm-cmd-list">
+            {cmdItems.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                data-cmd-item={item.id}
+                className={'adm-cmd-row' + (activeModule === item.id ? ' on' : '')}
+                onClick={() => navigateModule(item.id)}
+              >
+                <Icon name={item.icon} />
+                <span className="adm-cmd-row-title">{item.label}</span>
+                <span className="adm-cmd-row-group">{item.groupTitle}</span>
+              </button>
+            ))}
+            {!cmdItems.length && <div className="adm-empty">{adminT('No matching sections.')}</div>}
+          </div>
+        </div>
+      </div>
+    )}
   </div>
 }

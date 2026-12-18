@@ -120,7 +120,17 @@ const adminPortal = {
       }
       next()
     })
+  },
+  configurePreviewServer(server) {
+    adminPortal.configureServer(server)
   }
+}
+
+const apiProxy = {
+  '/api': { target: backend, changeOrigin: true, headers: { Origin: apiOrigin } },
+  ...(media ? {
+    '/exercise-media': { target: media, changeOrigin: true }
+  } : {})
 }
 
 export default defineConfig({
@@ -137,15 +147,17 @@ export default defineConfig({
     // and is imported by the phone build. vite build and vitest already reach it; the dev
     // server needs to be told the workspace is wider than frontend/.
     fs: { allow: ['..'] },
+    watch: {
+      ignored: ['**/android/**', '**/ios/**', '**/dist/**', '**/dist-web/**', '**/.git/**'],
+    },
     warmup: {
       clientFiles: ['./index.html', './admin.html', './src/main.jsx', './src/admin-main.jsx'],
     },
-    proxy: {
-      '/api': { target: backend, changeOrigin: true, headers: { Origin: apiOrigin } },
-      ...(media ? {
-        '/exercise-media': { target: media, changeOrigin: true }
-      } : {})
-    }
+    proxy: apiProxy
+  },
+  preview: {
+    allowedHosts: ['.e2b.app'],
+    proxy: apiProxy
   },
   // The iOS app's deployment target is 15.5 (ios/App), so its WebView is Safari 15.5, and the web
   // app follows the same floor. Vite's own default is Safari 16.4: syntax newer than 15.5 went out

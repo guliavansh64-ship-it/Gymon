@@ -75,6 +75,40 @@ async function startServer(t, { env = {}, users = [], creds = [], deviceLinks } 
 const user = (id, name, extra = {}) => ({ id, name, created: new Date().toISOString(), ...extra });
 const withPassword = (id, name) => user(id, name, { pw: { h: pwHash, set: new Date().toISOString() } });
 
+test('Android passkey registration and sign-in return a working bearer session without setting a cookie', async t => {
+  const appOrigin = 'android:apk-key-hash:' + 'Z'.repeat(43);
+  const phone = makeSoftPasskey(appOrigin);
+  const h = await startServer(t, { env: { ANDROID_APP_ORIGINS: appOrigin } });
+  const headers = { Origin: 'https://localhost', 'Sec-Fetch-Site': 'cross-site', 'X-GymOn-Session': 'bearer' };
+  const post = (path, body, overrides = {}) => h.req('POST', path, { body, headers: { ...headers, ...overrides } });
+
+  assert.equal((await post('/api/register/options', { name: 'Ana' }, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await post('/api/register/options', { name: 'Ana' }, { Cookie: 'other=present' })).status, 403);
+  const registration = (await post('/api/register/options', { name: 'Ana' })).body;
+  assert.equal(registration.mobileSession, true);
+  const made = await post('/api/register/verify', { cid: registration.cid, credential: phone.attestation(registration.options.challenge) });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.headers.getSetCookie().length, 0);
+  assert.equal(made.body.user.name, 'Ana');
+  assert.equal((await h.req('GET', '/api/me', { headers: { Authorization: `Bearer ${made.body.token}` } })).body.user.id, made.body.user.id);
+
+  const login = (await post('/api/login/options', {})).body;
+  const signed = await post('/api/login/verify', { cid: login.cid, credential: phone.assertion(login.options.challenge) });
+  assert.equal(signed.status, 200, JSON.stringify(signed.body));
+  assert.equal(signed.headers.getSetCookie().length, 0);
+  assert.equal(signed.body.user.id, made.body.user.id);
+  assert.equal((await h.req('GET', '/api/me', { headers: { Authorization: `Bearer ${signed.body.token}` } })).body.user.id, made.body.user.id);
+
+  const { body: { code } } = await makeLink(h, phone, made.body.user.id, '198.51.100.42');
+  const link = (await post('/api/device-link/options', { code })).body;
+  assert.equal(link.mobileSession, true);
+  const other = makeSoftPasskey(appOrigin);
+  const joined = await post('/api/device-link/verify', { code, cid: link.cid, credential: other.attestation(link.options.challenge) });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  assert.equal(joined.headers.getSetCookie().length, 0);
+  assert.equal((await h.req('GET', '/api/me', { headers: { Authorization: `Bearer ${joined.body.token}` } })).body.user.id, made.body.user.id);
+});
+
 test('the list is the caller’s own passkeys, without key material, and says when one is the last way in', async t => {
   const a = softPasskey(), b = softPasskey(), c = softPasskey();
   const h = await startServer(t, {

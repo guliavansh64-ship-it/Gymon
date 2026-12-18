@@ -82,7 +82,15 @@ const LABELS = {
   'auth.throttled': 'Too many failed attempts from one address',
   'admin.user.disable': 'Disabled an account',
   'admin.user.enable': 'Re-enabled an account',
+  'admin.sessions.revoke': 'Signed an account out everywhere',
+  'admin.user.note': 'Added an internal note',
+  'admin.user.note.delete': 'Deleted an internal note',
   'admin.user.delete': 'Deleted an account',
+  'admin.user.delete.prepare': 'Prepared an account deletion',
+  'admin.user.delete.refused': 'Account deletion confirmation refused',
+  'admin.analytics': 'Requested aggregate analytics',
+  'admin.analytics.view': 'Viewed aggregate usage analytics',
+  'admin.delete.prepare': 'Prepared an account deletion',
   'admin.password.reset': 'Issued a password reset code',
   'admin.role.grant': 'Made someone an admin',
   'admin.role.revoke': 'Removed someone as admin',
@@ -112,6 +120,8 @@ const LABELS = {
   // FIRST_USER_ADMIN=1: the first profile on a fresh instance is made admin as it signs up.
   'admin.first-user': 'Became admin as the first profile',
   'admin.denied': 'Blocked from an admin action',
+  'auth.manage': 'Changed assistant connector access',
+  'auth.read': 'Viewed authentication records',
   // Photos and videos of custom exercises: "Reset everything" clearing a profile's files, and the
   // upload or clean-up throttle pausing a profile (`msg` says which).
   'media.sweep': 'Cleared unused photos and videos',
@@ -147,6 +157,8 @@ const REASONS = {
   'passkey-limit': 'the profile already has as many passkeys as it can hold',
   // An `admin.denied` for a recovery code: only the owner makes one for an admin (#584).
   'recovery': 'a recovery code for an admin, which only the owner can make',
+  // An `admin.denied` that needs the owner, not any admin (deleting an admin, for instance).
+  'owner-required': 'only the owner can do that',
   // What an `auth.throttled` pause was for.
   'password': 'wrong passwords or reset codes',
   'signup': 'wrong invite codes on password signup',
@@ -174,6 +186,7 @@ const REASONS = {
   'disabled': 'the account is disabled',
   'taken': 'that provider account is linked to another profile',
   'wrong-account': 'a different provider account than the linked one',
+  'confirmation-required': 'the account deletion confirmation did not match',
   // What a `media.throttled` pause was for.
   'upload': 'photo and video uploads',
   'sweep': 'clearing unused photos and videos'

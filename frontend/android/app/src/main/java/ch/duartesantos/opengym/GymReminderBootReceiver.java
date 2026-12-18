@@ -15,5 +15,6 @@ public class GymReminderBootReceiver extends BroadcastReceiver {
         String a = intent.getAction();
         if (!Intent.ACTION_BOOT_COMPLETED.equals(a) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) return;
         GymReminder.register(context.getApplicationContext());
+        AppIconPlugin.applySeasonalImmediate(context.getApplicationContext());
     }
 }

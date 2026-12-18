@@ -1,8 +1,10 @@
 # Self-hosting GymOn
 
 GymOn is two small containers (a web server and an API) plus a folder of your data.
-This guide takes you from "just cloned it" to "using it from my phone over the internet". If you
-want to avoid paid cloud hosting and run GymOn on hardware you already own, start with the
+This guide takes you from "just cloned it" to "using it from my phone over the internet". For the
+single-stop walkthrough of **direct `/admin` links**, standalone admin bootstrap (`ADMIN_USERNAME` /
+`ADMIN_PASSWORD`), every User Panel link, **Direct Node.js (`DATA_DIR=./data`)** setup, and free
+deployment options, see [SETUP_AND_DEPLOYMENT.md](SETUP_AND_DEPLOYMENT.md) and the
 [free self-hosting guide](SELF_HOSTING_FREE.md); your internet connection, electricity, a domain
 and any hardware or hosting you buy can still cost money.
 
@@ -66,12 +68,13 @@ passkey prompt won't appear. To use GymOn from your phone you need a real HTTPS 
 (You can still open it over LAN in **guest mode**, which stores data only in that browser — or
 turn on **password sign-in**, see [§4](#password-sign-in-optional).)
 
-The standalone mobile app (`docs/MOBILE.md`) sidesteps this entirely for its "connect to my
-server" mode: instead of a passkey ceremony (impossible from inside its WebView, which never
-runs at your real hostname), it pairs by redeeming a short one-time code — minted from
-Settings → Account → "Pair the mobile app" in an already signed-in browser tab — for a bearer token
-sent as an `Authorization` header rather than a cookie. Two consequences worth knowing if
-you're poking at the API directly:
+The standalone Android app can use passkeys inside its WebView when the installed WebView supports
+WebAuthn and the relying-party domain serves the bundled Android Digital Asset Links association.
+The server accepts the official sideload APK origin by default; alternate signing keys belong in
+`ANDROID_APP_ORIGINS`. iOS and unsupported Android WebViews can still pair by redeeming a short
+one-time code — minted from Settings → Account → "Pair the mobile app" in an already signed-in
+browser tab — for a bearer token sent as an `Authorization` header rather than a cookie. Two
+consequences worth knowing if you're poking at the API directly:
 
 - `POST /api/pair/create` (needs a session plus the owner proof: a passkey, or the current
   password where that counts) and `POST /api/pair/redeem` (doesn't) implement
@@ -227,52 +230,35 @@ plain `http://` address on your LAN (type the `http://`; #428). Sign in on the w
 to make the code, since passkeys need https. Over http the code and the app's token cross your
 network unencrypted, so keep it to a network you trust.
 
-## 4. Multiple users
+## 4. Multiple users & Standalone Admin Portal (`/admin`)
 
 Anyone who can reach the URL can create their own profile — each gets isolated data. That's the
-default: open signup. With `FIRST_USER_ADMIN=1` in `.env`, **the first profile created on the
-instance becomes its admin**, so a fresh install needs no `ADMIN_UIDS` edit. It is off by default,
-because an existing instance with no profiles yet would hand admin to whoever signs up first; if
-you turn it on, register your own profile before you share the address.
+default: open signup.
 
-"First" is decided at the moment of registration: the instance had no profiles at all. It is
-never applied after the fact — an instance that already has profiles promotes nobody when it is
-upgraded — and an instance whose profiles were all deleted counts as fresh again. The flag is
-stored as `"admin": true` on that profile's entry in `./data/db.json`; delete that line (with the
-stack stopped) to take it back.
+The **Admin Dashboard** lives on its own standalone portal at `/admin` (`http://localhost:8080/admin`
+in Docker, `http://localhost:5173/admin` in Vite dev, or `https://<your-domain>/admin` in
+production). Admin credentials are stored separately in `DATA_DIR/admin.json` and issued an
+isolated `gymon_admin` session cookie (`__Host-gymon_admin` over HTTPS). Regular User Panel
+accounts (`gymsid`) never elevate to admin portal access (`FIRST_USER_ADMIN` and `ADMIN_UIDS` do not
+grant `/admin` access).
 
-If you'd rather control who gets in, these optional settings in `.env` turn that around:
+- **First-visit setup**: Open `/admin` in your browser before `DATA_DIR/admin.json` exists and
+  create the admin login with a Passkey or Password (>= 10 characters).
+- **Zero-touch `.env` bootstrap**: Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (>= 10 chars) in `.env`
+  before first start so `DATA_DIR/admin.json` is provisioned automatically.
+
+If you'd rather control who gets into the User Panel, these optional settings in `.env` turn that around:
 
 ```bash
-ADMIN_UIDS=youruserid      # comma-separated; these users get the admin dashboard too
-INVITE_ONLY=1              # new profiles need an invite code
+INVITE_ONLY=1              # new profiles need an invite code (created in /admin -> Access)
 ALLOW_GUEST=0              # remove "Continue without account"
-FIRST_USER_ADMIN=1         # the first profile on an empty instance becomes its admin
 ```
 
-Create your own profile before you switch `INVITE_ONLY` on: with no profile and no admin yet,
-nobody could generate the first code.
-
-For more admins (or on an instance that existed before `FIRST_USER_ADMIN`), copy the id from
-**Settings → Account → Account ID** (tap it to copy; it is also in `./data/db.json` under
-`users[].id`) and put it in `ADMIN_UIDS`. The same row is how anyone on your instance tells you
-which account is theirs when they need help. Admins get an **Admin dashboard** link in Settings → Account: who's training
-right now, each user's workout history and body weight, the ability to disable an account (signed
-out and locked out everywhere until you re-enable it), and — with `INVITE_ONLY=1` — generating and
-revoking invite codes. Existing accounts keep working when you switch invite-only on. Admin access
-is gated by your passkey and enforced server-side, so it needs no separate login.
-
-**Already registered and there's no Admin dashboard?** That's the usual way to find out
-`FIRST_USER_ADMIN` was off when you signed up (it is by default). It only ever applies to the very
-first profile, so switching it on now does nothing. Do this instead:
-
-1. Copy your id from **Settings → Account → Account ID** (tap it to copy).
-2. Put it in `.env`: `ADMIN_UIDS=<that id>`.
-3. `docker compose up -d`. Not `docker compose restart`: that keeps the old environment.
-4. Reload the app. **Settings → Account → Admin dashboard** is there now.
-
-The [AI Coach](AI_COACH.md#turning-it-on), invite codes and recovery codes all live in that
-dashboard, so this is step one for each of them.
+Create your admin login at `/admin` before you switch `INVITE_ONLY` on so you can generate invite
+codes under **Access -> Invite codes**. From `/admin`, you can view users, live training sessions,
+stored profile contacts (Gmail and phone), disable accounts, issue one-time password reset or
+passkey recovery codes, manage free subscriptions & trials, and configure the **Built-in Free AI
+Coach** (enabled out of the box with zero API keys).
 
 ### Default language
 
@@ -344,18 +330,18 @@ oauth2-proxy: `skip_auth_routes`. A proxy that cannot exempt a path (Teleport) h
 icons inline as `data:` URLs instead — Safari 26 accepts those, older iOS does not, which is why
 that is not the default here.
 
-### Password sign-in (optional)
+### Password sign-in (on by default)
 
-Passkeys are the default and stay the recommended way in. Some people cannot use them: a browser
-on a plain `http://` LAN address (passkeys need HTTPS or `localhost`), a Firefox setup that only
-offers a hardware key, a passkey on a phone that will not move to the desktop. For them there is
-an optional name-and-password sign-in, off unless you ask for it:
+Passkeys are the recommended way in when running over HTTPS or `localhost`. Because some browsers
+cannot make a passkey (a browser on a plain `http://` LAN address, some Firefox setups, or
+headless environments), **name-and-password sign-in is enabled by default** (`PASSWORD_LOGIN=1`). To
+turn it off and require passkeys or OIDC only, set:
 
 ```bash
-PASSWORD_LOGIN=1
+PASSWORD_LOGIN=0
 ```
 
-What changes when it is on:
+When `PASSWORD_LOGIN` is enabled (the default):
 
 - The sign-in screen offers **Sign in with password**, and **Create new profile** can use a
   password instead of a passkey — in browsers without passkey support too. With `INVITE_ONLY=1`
@@ -1428,7 +1414,7 @@ browser (see section 2).
 | No "Reminders" page in Settings | Requires a signed-in profile and HTTPS (or `localhost`) — guest mode and plain HTTP over LAN can't subscribe. |
 | Day reminder fires at the wrong time | Toggle it off and on in Settings → Reminders so it re-detects your browser's timezone (also happens automatically on every app load — see section 7). |
 | Notifications switch is off although I turned it on | The server no longer holds the subscription (rebuilt `data/db.json`, regenerated `vapid.json`); the app re-registers on the next start, or switch it on again. On iOS, push only works from the Home Screen icon. |
-| No Admin dashboard in Settings, so no AI Coach either | Nobody is admin yet. Put your **Settings → Account → Account ID** in `ADMIN_UIDS`, `docker compose up -d`, reload. See [§4](#4-multiple-users). |
+| No Admin dashboard access | Open `/admin` (`http://localhost:8080/admin` or `https://<your-domain>/admin`) to create or sign in to the standalone admin account (`DATA_DIR/admin.json`), or set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` and recreate the API container. See [SETUP_AND_DEPLOYMENT.md](SETUP_AND_DEPLOYMENT.md#2-admin-dashboard-access--walkthrough-admin). |
 | Under a subpath: the page loads but no profile can be created, or you sign up and are "not signed in" | `BASE_PATH` doesn't match what the proxy does, or `proxy_cookie_path` rewrote the session cookie. See [nginx under /gym](#nginx-under-gym-both-ways). |
 | Want to reset a stuck login | Delete the cookie in your browser; sessions are just signed cookies. |
 | The app says "Your server no longer accepts this phone" (or "this browser") | The server answered 401. Usual causes: "sign out everywhere" was used, the account was disabled, `data/secret` was lost or replaced when the stack was moved (every session and pairing dies with it), or a proxy with its own login rejects requests that carry `Authorization: Bearer`. Nothing on the device is lost: pair the phone again (browser: Settings → "Pair the mobile app"), or sign in again in the browser, and what the device kept is merged into the account. |

@@ -126,23 +126,23 @@ describe.each([['the last minute of November 2026', NOV], ['New Year\'s Day 2027
 describe('1 December 2026, one minute past midnight', () => {
   beforeEach(() => vi.setSystemTime(DEC))
 
-  it('everything turns up', async () => {
+  it('everything turns up automatically without toggles or logo picker when locked', async () => {
     expect(shownThemes().map(th => th.id)).toEqual(['halloween', 'christmas'])
     expect(activeSeason(mocks.S)).toBe('christmas')
+    expect(activeSeason({ seasonal: { christmas: 'off' } })).toBe('christmas')
     expect(inAdvent()).toBe(true)
     mount('themes')
     expect(host.textContent).toContain('Christmas')
     expect(host.textContent).toContain('Advent calendar')
-    // in its own weeks it is simply on or off, like any switch
-    const sw = host.querySelector('[aria-label="Christmas"]')
-    expect(sw).not.toBeNull()
-    act(() => sw.click())
-    expect(mocks.S.seasonal.christmas).toBe('off')
-    expect(activeSeason(mocks.S)).toBe(null)
-    act(() => root.unmount()); root = createRoot(host); mount('themes')
-    act(() => host.querySelector('[aria-label="Christmas"]').click())
-    expect(mocks.S.seasonal.christmas).toBe('auto')
+    const rows = [...host.querySelectorAll('.lrow')]
+    const xmasRow = rows.find(r => r.querySelector('.lrow-t')?.textContent === 'Christmas')
+    expect(xmasRow.querySelector('.lrow-v')?.textContent).toBe('Active')
+    expect(host.querySelector('[aria-label="Christmas"]')).toBeNull()
+    expect(rows.find(r => r.querySelector('.lrow-t')?.textContent === 'Festive colors')).toBeUndefined()
+    expect(rows.find(r => r.querySelector('.lrow-t')?.textContent === 'Try the Christmas app icon')).toBeUndefined()
+    expect(host.querySelector('.gymon-logo-head')).toBeNull()
     expect(searchSettings('christmas', guestWeb, s => s).length).toBeGreaterThan(0)
+    expect(searchSettings('festive colors', guestWeb, s => s)).toEqual([])
     // The Christmas icon is not handed out with the theme since 1.4.6: it is door 12's present.
     expect(offeredIcons(new Date(), 'default').map(v => v.id)).not.toContain('christmas')
     expect(offeredIcons(new Date(), 'default', ['xmas-icon-2026']).map(v => v.id)).toContain('christmas')

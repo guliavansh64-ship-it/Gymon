@@ -127,14 +127,17 @@ test('Anthropic: the pasted key travels as x-api-key, the rules are the cached s
   assert.equal(jobs.readUser('u-anthropic-2').history.at(-1).outcome, 'ready');
 });
 
-test('OpenAI: bearer auth, json_schema response format, max_completion_tokens; "nothing to change" is its own outcome', async () => {
+test('compatible: bearer auth, json_schema response format, max_tokens; "nothing to change" is its own outcome; OpenAI blocked', async () => {
+  const blocked = await call('POST /api/admin/coach/config', { provider: 'openai' });
+  assert.equal(blocked.status, 400);
+  assert.equal(blocked.body.code, 'provider-disabled');
   answerWith = REVIEW_NOCHANGE;
-  const rec = await runReview('openai', 'sk-oa-test-456', 'u-openai');
+  const rec = await runReview('compatible', 'sk-compat-test-456', 'u-compat');
   const job = seen.find(s => s.url === '/v1/chat/completions');
   assert.ok(job);
-  assert.equal(job.headers.authorization, 'Bearer sk-oa-test-456');
+  assert.equal(job.headers.authorization, 'Bearer sk-compat-test-456');
   assert.equal(job.body.response_format.type, 'json_schema');
-  assert.ok('max_completion_tokens' in job.body);
+  assert.ok('max_tokens' in job.body || 'max_completion_tokens' in job.body);
   assert.equal(job.body.messages[0].role, 'system');
   assert.equal(rec.history.at(-1).outcome, 'nochange');
   assert.match(rec.history.at(-1).reading, /not trained/);
@@ -161,7 +164,7 @@ test('an overloaded provider is retried and the job still succeeds', async () =>
 
 test('a question asked in the chat comes back as an answer, not a plan (#660)', async () => {
   answerWith = REVIEW_CHANGE;
-  await runReview('openai', 'sk-oa-ask', 'u-ask');
+  await runReview('compatible', 'sk-compat-ask', 'u-ask');
   assert.equal(jobs.readUser('u-ask').pending.kind, 'review');
   answerWith = { coach_contract: 1, answer: 'Four sets of dips: three working sets and one warm-up.' };
   seen.length = 0;

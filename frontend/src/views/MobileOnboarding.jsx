@@ -8,9 +8,10 @@ import { openLostAccess } from '../components/LostAccess.jsx'
 import { t } from '../lib/i18n.js'
 import BrandLogo from '../components/BrandLogo.jsx'
 import LanguageChip from '../components/LanguageChip.jsx'
-import { Button } from '../components/ui.jsx'
+import { Button, Segmented } from '../components/ui.jsx'
+import { MIN_PASSWORD, looksLikeEmail, passwordError } from '../components/PasswordAuth.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
-import { normalizeServerUrl } from '../lib/remote.js'
+import { normalizeServerUrl, defaultServerUrl } from '../lib/remote.js'
 import { loadCfAccess, saveCfAccess } from '../lib/cf-access.js'
 import { useSheetKeyboard } from '../lib/use-sheet-keyboard.js'
 import { useOfflineBuild } from '../lib/use-offline-build.js'
@@ -109,10 +110,19 @@ export function CfAccessSheet({ close, server = '' }) {
 // `again`: a phone whose server stopped accepting it (components/ServerSync.jsx pairAgain) — the
 // address it had is filled in when it still has one, so only the new code is left to type, and
 // the sheet says that what the phone kept is merged, not replaced.
-export function ConnectSheet({ close, initialUrl = '', again = false }) {
-  const { connectToServer, connectWithProvider } = useStore()
-  const [url, setUrl] = useState(initialUrl)
+export function ConnectSheet({ close, initialUrl = '', again = false, initialAuthMode = 'code', initialPwMode = 'signin' }) {
+  const { connectToServer, connectWithProvider, connectWithPassword } = useStore()
+  // Filled where the app knows a server: the one this build was made for, or the address last
+  // typed here. Empty only on a phone that never had either.
+  const [url, setUrl] = useState(() => initialUrl || defaultServerUrl())
+  const [authMode, setAuthMode] = useState(initialAuthMode) // 'code' | 'password'
+  const [pwMode, setPwMode] = useState(initialPwMode)       // 'signin' | 'register'
   const [code, setCode] = useState('')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [inviteCode, setInviteCode] = useState('')
+  const [pw, setPw] = useState('')
+  const [againPw, setAgainPw] = useState('')
   const [busy, setBusy] = useState(false)
   // Why the last try failed, under the fields: a toast is gone in two seconds, too soon to read
   // "the server was reached but refused the app's request" and act on it (#329).
@@ -137,6 +147,43 @@ export function ConnectSheet({ close, initialUrl = '', again = false }) {
     catch (e) { setError(e.message || t('Could not connect')) }
     finally { setBusy(false) }
   }
+  const goPassword = async ev => {
+    ev.preventDefault()
+    if (busy) return
+    if (!url.trim()) { setError(t('Enter your server address')); return }
+    const n = name.trim()
+    const mail = email.trim()
+    const isReg = pwMode === 'register'
+    const bad = isReg
+      ? (!n ? t('Enter a name')
+        : mail && !looksLikeEmail(mail) ? t('That is not an e-mail address.')
+        : [...pw].length < MIN_PASSWORD ? t('Use at least {0} characters.', MIN_PASSWORD)
+        : pw !== againPw ? t('The two passwords are not the same.')
+        : null)
+      : (!n ? t('Enter your name or e-mail.')
+        : !pw ? t('Enter your password.')
+        : null)
+    if (bad) { setError(bad); return }
+    setBusy(true)
+    setError('')
+    try {
+      const fn = useStore.getState().connectWithPassword || connectWithPassword
+      if (typeof fn !== 'function') throw new Error(t('Could not connect'))
+      await fn(
+        url.trim(),
+        isReg
+          ? { mode: 'register', name: n, password: pw, code: inviteCode.trim(), email: mail }
+          : { mode: 'login', name: n, password: pw },
+        askAddDeviceData
+      )
+      close()
+      useUI.getState().toast(t('Connected'))
+    } catch (e) {
+      setError(passwordError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   const provider = useServerProvider(url)
   const viaProvider = async () => {
     setBusy(true)
@@ -147,11 +194,19 @@ export function ConnectSheet({ close, initialUrl = '', again = false }) {
   }
   return <div className="kb-lift">
     <h3>{again ? t('Pair again') : t('Connect to my server')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>
-      {again
+    <div className="muted small" style={{ marginBottom: 12 }}>
+      {authMode === 'password'
+        ? t('Sign in to your account or create a profile on your GymOn server.')
+        : again
         ? t('Open Settings → Account → “Pair the mobile app” on your GymOn site in a browser and enter the new code shown there. What this phone kept is merged into your account.')
         : t('Open Settings → Account → “Pair the mobile app” on the GymOn site you’re already signed into, then enter its address and the code shown there.')}
     </div>
+    <Segmented
+      options={[{ value: 'code', label: t('Pairing code') }, { value: 'password', label: t('Password') }]}
+      value={authMode}
+      onChange={m => { setError(''); setAuthMode(m) }}
+    />
+    <div style={{ height: 12 }} />
     <input ref={ref} className="input" placeholder={t('Server address (e.g. gym.example.com)')} value={url}
       onFocus={onFocus} onChange={e => setUrl(e.target.value)} autoCapitalize="none" autoCorrect="off" inputMode="url" />
     {plainHttp(url) && <div className="dim small" role="note" style={{ marginTop: 8, lineHeight: 1.45 }}>
@@ -164,15 +219,53 @@ export function ConnectSheet({ close, initialUrl = '', again = false }) {
       <Button variant="primary" icon="shield" onClick={viaProvider} disabled={busy}>{t('Sign in with {0}', provider.label)}</Button>
       <div className="dim small" style={{ margin: '12px 0 2px', textAlign: 'center' }}>{t('or use a pairing code')}</div>
     </>}
-    <div style={{ height: 10 }} />
-    <input ref={codeRef} className="input" placeholder={t('Pairing code')} maxLength={8} value={code}
-      onFocus={onFocus} onChange={e => setCode(e.target.value.toUpperCase())} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
-    {error && <div className="small" role="alert" style={{ color: 'var(--red)', marginTop: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{error}</div>}
-    <div style={{ height: 12 }} />
-    <Button variant={provider ? undefined : 'primary'} onClick={go} disabled={busy}>{busy ? t('Connecting…') : t('Connect')}</Button>
+    {authMode === 'code' ? <>
+      <div style={{ height: 10 }} />
+      <input ref={codeRef} className="input" placeholder={t('Pairing code')} maxLength={8} value={code}
+        onFocus={onFocus} onChange={e => setCode(e.target.value.toUpperCase())} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
+      {error && <div className="small" role="alert" style={{ color: 'var(--red)', marginTop: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{error}</div>}
+      <div style={{ height: 12 }} />
+      <Button variant={provider ? undefined : 'primary'} onClick={go} disabled={busy}>{busy ? t('Connecting…') : t('Connect')}</Button>
+    </> : <>
+      <div style={{ height: 10 }} />
+      <Segmented
+        options={[{ value: 'signin', label: t('Sign in') }, { value: 'register', label: t('Create profile') }]}
+        value={pwMode}
+        onChange={m => { setError(''); setPwMode(m) }}
+      />
+      <div style={{ height: 10 }} />
+      <form onSubmit={goPassword} noValidate>
+        {pwMode === 'signin' ? <>
+          <input className="input" name="username" autoComplete="username" placeholder={t('Name or e-mail')} maxLength={254}
+            value={name} onFocus={onFocus} onChange={e => setName(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+          <div style={{ height: 10 }} />
+          <input className="input" type="password" name="password" autoComplete="current-password" placeholder={t('Password')}
+            value={pw} onFocus={onFocus} onChange={e => setPw(e.target.value)} />
+        </> : <>
+          <input className="input" name="username" autoComplete="username" placeholder={t('Your name')} maxLength={40}
+            value={name} onFocus={onFocus} onChange={e => setName(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+          <div style={{ height: 10 }} />
+          <input className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail (optional)')} maxLength={254}
+            value={email} onFocus={onFocus} onChange={e => setEmail(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+          <div style={{ height: 10 }} />
+          <input className="input" placeholder={t('Invite code (optional)')} maxLength={40} value={inviteCode}
+            onFocus={onFocus} onChange={e => setInviteCode(e.target.value.toUpperCase())} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
+          <div style={{ height: 10 }} />
+          <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('Password')}
+            value={pw} onFocus={onFocus} onChange={e => setPw(e.target.value)} />
+          <div style={{ height: 10 }} />
+          <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
+            value={againPw} onFocus={onFocus} onChange={e => setAgainPw(e.target.value)} />
+          <div className="dim small" style={{ marginTop: 6 }}>{t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)}</div>
+        </>}
+        {error && <div className="small" role="alert" style={{ color: 'var(--red)', marginTop: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{error}</div>}
+        <div style={{ height: 12 }} />
+        <Button type="submit" variant={provider ? undefined : 'primary'} disabled={busy}>{busy ? t('Connecting…') : (pwMode === 'register' ? t('Create profile') : t('Sign in'))}</Button>
+      </form>
+    </>}
     <div style={{ height: 10 }} />
     <Button icon="key" onClick={() => openCfAccess(normalizeServerUrl(url) || '')} disabled={busy}>{t('Cloudflare Access')}</Button>
-    <Button variant="ghost" className="dim" onClick={openLostAccess} disabled={busy}>{t('Lost access?')}</Button>
+    <Button variant="ghost" className="dim" onClick={() => openLostAccess()} disabled={busy}>{t('Lost access?')}</Button>
   </div>
 }
 

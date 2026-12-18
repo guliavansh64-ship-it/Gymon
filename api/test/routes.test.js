@@ -53,21 +53,22 @@ test('the admin card is told which providers hold a key, and switching never dro
     assert.equal(r.status, 200, JSON.stringify(r.body));
     r = await call('POST /api/admin/coach/connect', { provider: 'anthropic', type: 'apikey', token: 'sk-ant-x', account: 'me' });
     assert.equal(r.status, 200);
-    r = await call('POST /api/admin/coach/connect', { provider: 'openai', type: 'apikey', token: 'sk-oa-x' });
+    r = await call('POST /api/admin/coach/connect', { provider: 'gemini', type: 'apikey', token: 'AIza-gem-x' });
     assert.equal(r.status, 200);
+    r = await call('POST /api/admin/coach/config', { provider: 'openai' });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.code, 'provider-disabled');
 
     r = await call('GET /api/admin/coach');
     assert.equal(r.status, 200);
     const byId = Object.fromEntries(r.body.providers.map(p => [p.id, p]));
     assert.equal(byId.compatible.connected, true);
     assert.equal(byId.anthropic.connected, true);
-    assert.equal(byId.openai.connected, true);
-    assert.equal(byId.gemini.connected, false);
+    assert.equal(byId.gemini.connected, true);
+    assert.equal(byId.openai, undefined);
     assert.equal(byId.compatible.keyOptional, true);
     assert.equal(byId.compatible.baseUrl, true);
     assert.equal(byId.claude.setupToken, true);
-    assert.equal(byId.openai.http, true);
-    assert.equal(byId.openai.defaultModel, 'gpt-5.6');
     assert.equal(r.body.auth.state, 'connected');
     assert.equal(r.body.auth.type, 'apikey');
     assert.equal(r.body.auth.account, 'lan');
@@ -77,27 +78,27 @@ test('the admin card is told which providers hold a key, and switching never dro
     assert.equal(r.body.runtime.ok, true, r.body.runtime.error);
     assert.match(r.body.runtime.version, /2 models/);
     assert.deepEqual(r.body.knownModels, ['gemma', 'llama3']);
-    for (const secret of ['sk-ant-x', 'sk-oa-x', 'k-compat']) assert.ok(!JSON.stringify(r.body).includes(secret), 'no key ever comes back');
+    for (const secret of ['sk-ant-x', 'AIza-gem-x', 'k-compat']) assert.ok(!JSON.stringify(r.body).includes(secret), 'no key ever comes back');
 
     // Each provider keeps its own model; switching away and back loses nothing.
     await call('POST /api/admin/coach/config', { model: 'llama3' });
-    await call('POST /api/admin/coach/config', { provider: 'openai', model: 'gpt-x' });
+    await call('POST /api/admin/coach/config', { provider: 'gemini', model: 'gemini-x' });
     await call('POST /api/admin/coach/config', { provider: 'anthropic' });
     assert.equal(cfg.modelFor(), 'claude-opus-5', 'anthropic falls back to its default');
-    assert.equal(cfg.modelFor(cfg.load(), 'openai'), 'gpt-x');
+    assert.equal(cfg.modelFor(cfg.load(), 'gemini'), 'gemini-x');
     assert.equal(cfg.credentialFor('alice').auth.token, 'sk-ant-x');
     await call('POST /api/admin/coach/config', { provider: 'compatible' });
     r = await call('GET /api/admin/coach');
     assert.equal(r.body.auth.state, 'connected');
     assert.equal(r.body.model, 'llama3');
-    assert.equal(r.body.models.openai, 'gpt-x');
+    assert.equal(r.body.models.gemini, 'gemini-x');
 
     // Disconnecting one provider leaves the others alone.
-    r = await call('POST /api/admin/coach/disconnect', { provider: 'openai' });
+    r = await call('POST /api/admin/coach/disconnect', { provider: 'gemini' });
     assert.equal(r.status, 200);
     r = await call('GET /api/admin/coach');
     assert.equal(r.body.auth.state, 'connected', 'the active provider is still connected');
-    assert.equal(r.body.providers.find(p => p.id === 'openai').connected, false);
+    assert.equal(r.body.providers.find(p => p.id === 'gemini').connected, false);
     assert.equal(r.body.providers.find(p => p.id === 'anthropic').connected, true);
   } finally { mock.close(); }
 });

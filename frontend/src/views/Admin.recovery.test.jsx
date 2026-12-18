@@ -55,6 +55,8 @@ const detail = extra => ({
 async function openMallory() {
   const page = render(<Admin />)
   await settle()
+  act(() => page.querySelector('[data-nav-item="users"]').click())
+  await settle()
   act(() => [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory')).click())
   const sheet = render(mocks.sheets.at(-1).render(() => {}))
   await settle()
@@ -124,6 +126,8 @@ describe('Admin → Recovery code', () => {
     mocks.me = null
     mocks.answers['/api/admin/user'] = detail()
     const page = render(<Admin admin={{ id: 'u1', username: 'Mallory', admin: true }} />)
+    await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     await settle()
     act(() => [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory')).click())
     const sheet = render(mocks.sheets.at(-1).render(() => {}))

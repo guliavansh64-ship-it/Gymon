@@ -117,6 +117,25 @@ describe('CoachSetup — where it runs at all', () => {
   })
 })
 
+describe('CoachSetup — "Built-in Free Coach (Local)"', () => {
+  it('enables the local built-in Coach and opens the conversation', async () => {
+    mocks.user = null; mocks.config = null
+    await mount()
+    await click(rowTitled('Built-in Free Coach (Local)'))
+    await settle()
+    expect(mocks.setCoachLocal).toHaveBeenCalledWith({ mode: 'builtin' })
+    expect(mocks.toast).toHaveBeenCalledWith('The Coach is on')
+    expect(mocks.nav).toHaveBeenCalledWith('/coach')
+  })
+
+  it('shows the built-in footer text when builtin mode is active', async () => {
+    mocks.coachLocal = { mode: 'builtin' }
+    await mount()
+    expect(host.textContent).toContain('Runs locally on this phone with zero API keys')
+    expect(rowTitled('Turn the Coach off on this phone')).toBeTruthy()
+  })
+})
+
 describe('CoachSetup — "use my self-hosted GymOn"', () => {
   it('hands the Coach to the server and leaves for the conversation', async () => {
     await mount()

@@ -98,14 +98,15 @@ if you want to try it before installing anything.
 
 **Accounts and data**
 
-- Passkeys (Face ID, Touch ID, fingerprint) with per-profile data synced across devices. Password
-  sign-in can be switched on per instance; new devices pair with a one-time code or QR.
+- Passkeys (Face ID, Touch ID, fingerprint) and **password sign-in** (`PASSWORD_LOGIN=1`, enabled by default) with per-profile data synced across devices; new devices pair with a one-time code or QR (or sign in directly with a password in the mobile app).
+- Built-in Gmail and phone contact collection for signed-in profiles without paid email or SMS gateways (`/#/settings/contacts`), plus free self-serve subscriptions and trials (`/#/settings/subscription`).
+- Automatic app logo, splash screen, and accent/theme customization (`/#/settings/look`, `/#/settings/themes`).
 - Two devices editing at once merge field by field instead of overwriting each other (see
   [sync](#how-sync-works)).
 - Import from FitNotes, Strong, Hevy (CSV or API key), Anneal and Apple Health weight exports. Export
   everything as one JSON file, or your workouts and body data as a spreadsheet (CSV).
 - Share a plan as a small file or print it as a PDF.
-- Optional admin dashboard with invite-only signup and an activity log.
+- Standalone **Admin Dashboard** at [`/admin`](docs/SETUP_AND_DEPLOYMENT.md#2-admin-dashboard-access--walkthrough-admin) (`http://localhost:8080/admin` in Docker or `http://localhost:5173/admin` in Vite dev) with isolated credentials (`DATA_DIR/admin.json` or `ADMIN_USERNAME`/`ADMIN_PASSWORD`), invite-only signup, subscriptions, Built-in AI Coach controls, analytics, and an activity log.
 - 26 languages, including right-to-left Arabic and Persian, and Traditional Chinese. Exercise names and
   instructions are translated for most of them.
 
@@ -128,12 +129,9 @@ if you want to try it before installing anything.
   "Just training" to "Everything". Body, Health, Motivation, the Coach, seasonal themes and more
   each disappear completely while they're off, and nothing is deleted.
 
-**Optional extras, off by default**
+**Built-in Free AI Coach & optional extras**
 
-- An [AI coach](docs/AI_COACH.md) that drafts a week of routines and later suggests changes based on
-  what you logged, and answers questions about your training. You approve every change. It runs
-  on your server, or on the phone alone, with your own provider key (Anthropic, OpenAI, Gemini or
-  any OpenAI-compatible endpoint, Ollama included).
+- A **Built-in Free AI Coach** (`builtin` provider) is enabled out of the box with zero API keys or paid services required. It drafts a week of routines, suggests progression changes based on logged sessions, debriefs workouts, and answers training questions (`/#/coach`). You can also connect your own provider key (Anthropic, OpenAI, Gemini, OpenRouter, Ollama, or any OpenAI-compatible endpoint) in [`/admin`](docs/SETUP_AND_DEPLOYMENT.md#2-admin-dashboard-access--walkthrough-admin) -> Modules -> AI Coach, or turn it off (`COACH_DISABLED=1`).
 - An [MCP server](mcp/README.md) so an assistant like Claude Desktop can answer questions about your
   training history, and log a workout you describe to it. Local; not part of the Docker build.
 - [Integrations](docs/INTEGRATIONS.md) in one place: Apple Health, Health Connect (Garmin, Fitbit,
@@ -144,8 +142,11 @@ The full list of what changed release by release is in the [changelog](CHANGELOG
 
 ## Quick start
 
-You need [Docker](https://docs.docker.com/get-docker/) with Compose. GymOn itself is free software;
+See the **[Complete Setup, Admin Dashboard & Free Deployment Guide](docs/SETUP_AND_DEPLOYMENT.md)** for full step-by-step instructions covering Direct Node.js (`DATA_DIR=./data`, zero Docker), Docker Compose, `/admin` access & bootstrap, all User Panel links, and free public HTTPS deployment.
+
+You need [Docker](https://docs.docker.com/get-docker/) with Compose (or Node.js v20+ for a direct run). GymOn itself is free software;
 for a self-host on hardware you already own, see the
+[complete setup & deployment guide](docs/SETUP_AND_DEPLOYMENT.md) and the
 [free self-hosting guide](docs/SELF_HOSTING_FREE.md). Hardware, electricity, internet, domain and
 optional hosting costs are separate.
 
@@ -157,7 +158,7 @@ docker compose pull      # prebuilt images, amd64 + arm64 (skip this to build fr
 docker compose up -d
 ```
 
-Open <http://localhost:8080>, tap **Create profile**, and you're in. The exercise animations are
+Open <http://localhost:8080> for the User Panel, tap **Create profile** (passkey or password), and you're in. Open <http://localhost:8080/admin> for the standalone **Admin Dashboard** (or `http://localhost:5173/admin` in Vite dev). The exercise animations are
 part of the image, so there's nothing else to download.
 
 To reach it from your phone with passkeys you need HTTPS on a domain; that's a two-line change in
@@ -184,11 +185,12 @@ Traefik and nginx, and there are separate guides for
 | `PORT` | Port the API listens on; the web container proxies to the same value | `3000` |
 | `RP_NAME` | Name shown in the passkey prompt | `GymOn` |
 | `SESSION_DAYS` | How long a sign-in lasts, in days | `90` |
-| `ADMIN_UIDS` | User ids that get the admin dashboard, comma-separated | *(none)* |
-| `FIRST_USER_ADMIN` | `1`: the first profile created on an empty instance becomes its admin | *(off)* |
+| `DATA_DIR` | Data directory on disk (`/data` in Docker; set `./data` for direct Node runs) | `/data` |
+| `ADMIN_USERNAME` | Optional zero-touch standalone `/admin` username (2-40 chars) | *(unset)* |
+| `ADMIN_PASSWORD` | Optional zero-touch standalone `/admin` password (>= 10 chars) | *(unset)* |
 | `INVITE_ONLY` | Require an invite code to create a profile | *(off)* |
 | `ALLOW_GUEST` | Offer "Continue without account"; `0` requires a profile | *(on)* |
-| `PASSWORD_LOGIN` | Offer name-and-password sign-in next to passkeys | *(off)* |
+| `PASSWORD_LOGIN` | Offer name/email-and-password sign-in next to passkeys (`0` disables) | `1` *(on)* |
 | `TRUST_PROXY` | Let the sign-in throttle read the client address from proxy headers | `1` in `docker-compose.yml` |
 | `AUDIT_LOG` | Record sign-ins and admin actions; `0` records nothing | *(on)* |
 | `AUDIT_MAX` | Events kept in the activity log; `0` for no limit | `5000` |
@@ -199,7 +201,7 @@ Traefik and nginx, and there are separate guides for
 | `INTEGRATIONS_ALLOW_LAN` | `1`: webhooks may reach your home network (Home Assistant), http included; never loopback | *(off)* |
 | `VAPID_SUBJECT` | Contact URL sent with push notifications | your `ORIGIN` |
 | `API_TARGET` | API image to build: `default`, or `coach` with the Claude Agent SDK and Codex CLI | `default` |
-| `COACH_DISABLED` | `1` forces the AI coach off instance-wide | *(unset)* |
+| `COACH_DISABLED` | `1` forces the Built-in Free AI Coach off instance-wide | *(unset)* |
 | `COACH_EFFORT` | Effort level for the Claude (Anthropic) Coach provider: `low`, `medium`, `high`, `xhigh` or `max` | the model's default |
 
 Push-notification keys are generated on first run into `./data/vapid.json`. `DATA_DIR` is pinned to
@@ -289,8 +291,9 @@ The [documentation index](docs/README.md) sorts every guide by who it's for. The
 
 | I want to | Read |
 |---|---|
+| Set up `/admin`, User Panel & deploy for free | [Setup & Deployment Guide](docs/SETUP_AND_DEPLOYMENT.md) |
 | Get a quick answer | [FAQ](docs/FAQ.md) |
-| Set up my own instance | [Self-hosting](docs/SELF_HOSTING.md) |
+| Set up my own instance (deep reference) | [Self-hosting](docs/SELF_HOSTING.md) |
 | Self-host without paid cloud hosting | [Free self-hosting guide](docs/SELF_HOSTING_FREE.md) |
 | Use the Android or iPhone app | [Phone app](docs/MOBILE.md) |
 | Bring my history from another app | [Importing data](docs/DATA_IMPORTS.md) |
@@ -354,9 +357,7 @@ What that does and doesn't mean:
 - **Tests hold the logic in place.** The training logic is covered by unit tests, and pull requests
   run the frontend, API and MCP suites in CI. That is the guard against plausible-looking code
   that is wrong, whoever or whatever wrote it.
-- **The app itself doesn't need an LLM.** Nothing in a default install calls an AI service. The AI
-  coach and the MCP server are opt-in, and the coach only talks to the provider you configure, with
-  your own key.
+- **The app itself doesn't need an external LLM.** Nothing in a default install calls an external AI service or sends data off your server. The local **Built-in Free AI Coach** (`builtin`, rule-based) runs out of the box with zero API keys, while external LLM providers (Anthropic, OpenAI, Gemini, OpenRouter, or your own Ollama/compatible endpoint) and the MCP server are opt-in.
 
 Community pull requests are written by their authors, with whatever tools they like, and reviewed
 the same way.

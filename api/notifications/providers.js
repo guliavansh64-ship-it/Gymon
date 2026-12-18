@@ -1,3 +1,6 @@
+import net from 'node:net';
+import tls from 'node:tls';
+import crypto from 'node:crypto';
 import { ProviderError, providerMessage } from './errors.js';
 
 export const SMS_BASE_URL = 'https://api.smsgatewayoffical.online';
@@ -327,9 +330,12 @@ export class SendDeskWhatsAppService {
   }
 }
 
-// IndiaMail's supplied documentation URL returned HTTP 500 during this implementation and no
-// indexed API reference was available. This adapter intentionally has no guessed URL, auth header,
-// endpoint or body: transactional email remains disabled until the provider contract can be read.
+// IndiaMail is unreachable from this instance, re-checked on 2026-12-13: the host presents a
+// certificate whose subject does not match `indiamail.toolsnetwork.online` (TLS verification
+// fails), an unverified handshake ends with an unexpected EOF, and plain HTTP returns an empty
+// reply. The documented page therefore cannot be read, and no indexed copy exists. This adapter
+// intentionally has no guessed URL, auth header, endpoint or body: transactional email remains
+// disabled until the provider contract can be read over a working, verifiable connection.
 export class IndiaMailEmailService {
   constructor() { this.available = false; }
   async send() {
@@ -338,4 +344,279 @@ export class IndiaMailEmailService {
     });
   }
   async testConnection() { return { ok: false, code: 'documentation-unavailable' }; }
+}
+
+const cleanHeader = (value, max = 200) => String(value ?? '').replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+const validEmail = value => /^[^\s@<>()[\]\\,;:"]{1,64}@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$/.test(String(value || '').trim());
+
+function createSmtpReader(initialSocket, timeoutMs) {
+  let socket = initialSocket;
+  let buffer = '';
+  let closed = false;
+  let pending = null;
+  let timer = null;
+
+  const armTimeout = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const wait = pending;
+      pending = null;
+      if (wait) wait.reject(new ProviderError('SMTP server timed out.', { status: 503, code: 'timeout' }));
+      try { socket.destroy(); } catch {}
+    }, timeoutMs);
+    timer.unref?.();
+  };
+
+  const tryResolve = () => {
+    if (!pending) return;
+    const lines = buffer.split(/\r?\n/);
+    if (lines.length < 2) return;
+    // Last element after split is partial (or empty after trailing CRLF); scan complete lines.
+    const completeCount = lines.length - 1;
+    let code = null;
+    const collected = [];
+    for (let i = 0; i < completeCount; i++) {
+      const line = lines[i];
+      const match = /^(\d{3})([ -])(.*)$/.exec(line);
+      if (!match) continue;
+      code = Number(match[1]);
+      collected.push(match[3]);
+      if (match[2] === ' ') {
+        buffer = lines.slice(i + 1).join('\r\n');
+        const wait = pending;
+        pending = null;
+        clearTimeout(timer);
+        wait.resolve({ code, lines: collected, raw: collected.join('\n') });
+        return;
+      }
+    }
+  };
+
+  const onData = chunk => { buffer += chunk.toString('utf8'); tryResolve(); };
+  const onError = () => {
+    closed = true;
+    clearTimeout(timer);
+    const wait = pending; pending = null;
+    if (wait) wait.reject(new ProviderError('SMTP connection error.', { status: 503, code: 'network' }));
+  };
+  const onClose = () => {
+    closed = true;
+    clearTimeout(timer);
+    const wait = pending; pending = null;
+    if (wait) wait.reject(new ProviderError('SMTP server closed the connection unexpectedly.', { status: 503, code: 'network' }));
+  };
+
+  const attach = sock => {
+    socket = sock;
+    buffer = '';
+    closed = false;
+    sock.on('data', onData);
+    sock.on('error', onError);
+    sock.on('close', onClose);
+  };
+
+  const detach = () => {
+    clearTimeout(timer);
+    socket.removeListener('data', onData);
+    socket.removeListener('error', onError);
+    socket.removeListener('close', onClose);
+  };
+
+  attach(initialSocket);
+
+  const readReply = () => {
+    if (closed) return Promise.reject(new ProviderError('SMTP connection is closed.', { status: 503, code: 'network' }));
+    return new Promise((resolve, reject) => {
+      pending = { resolve, reject };
+      armTimeout();
+      tryResolve();
+    });
+  };
+
+  const command = async (line, expectCodes = [250]) => {
+    if (closed) throw new ProviderError('SMTP connection is closed.', { status: 503, code: 'network' });
+    await new Promise((resolve, reject) => {
+      socket.write(line + '\r\n', err => (err ? reject(new ProviderError('Failed writing to SMTP server.', { status: 503, code: 'network' })) : resolve()));
+    });
+    const reply = await readReply();
+    if (!expectCodes.includes(reply.code)) {
+      if (reply.code === 535 || reply.code === 534 || reply.code === 530) {
+        throw new ProviderError('SMTP authentication failed.', { status: 401, code: 'invalid-smtp-credentials' });
+      }
+      const transient = reply.code >= 400 && reply.code < 500;
+      throw new ProviderError(`SMTP server rejected request (${reply.code}).`, {
+        status: transient ? 503 : 502,
+        code: transient ? 'smtp-transient' : 'provider-error',
+        retryAfterMs: transient ? 30000 : 0,
+      });
+    }
+    return reply;
+  };
+
+  const upgradeTls = (host) => new Promise((resolve, reject) => {
+    const oldSock = socket;
+    detach();
+    const secureSock = tls.connect({ socket: oldSock, servername: host });
+    const onErr = () => {
+      secureSock.removeListener('secureConnect', onReady);
+      reject(new ProviderError('SMTP STARTTLS negotiation failed.', { status: 503, code: 'network' }));
+    };
+    const onReady = () => {
+      secureSock.removeListener('error', onErr);
+      attach(secureSock);
+      resolve(secureSock);
+    };
+    secureSock.once('error', onErr);
+    secureSock.once('secureConnect', onReady);
+  });
+
+  const close = () => {
+    clearTimeout(timer);
+    detach();
+    try { socket.end(); } catch {}
+    try { socket.destroy(); } catch {}
+  };
+
+  return { readReply, command, upgradeTls, close, get socket() { return socket; } };
+}
+
+export class SmtpEmailService {
+  constructor({ host = '', port = 587, secure = false, username = '', password = '', senderName = 'GymOn', senderEmail = '', timeoutMs = REQUEST_TIMEOUT_MS, transportImpl = null } = {}) {
+    this.host = cleanHeader(host, 255);
+    this.port = Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535 ? Number(port) : 587;
+    this.secure = secure === true;
+    this.username = cleanHeader(username, 254);
+    this.password = typeof password === 'string' ? password : '';
+    this.senderName = cleanHeader(senderName || 'GymOn', 80) || 'GymOn';
+    this.senderEmail = cleanHeader(senderEmail, 254);
+    this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REQUEST_TIMEOUT_MS;
+    this.transportImpl = transportImpl;
+  }
+
+  async #openSession() {
+    if (!this.host || /\s/.test(this.host)) {
+      throw new ProviderError('SMTP host is not configured.', { status: 409, code: 'missing-smtp-host' });
+    }
+    if (this.transportImpl) return this.transportImpl({ host: this.host, port: this.port, secure: this.secure });
+
+    const socket = await new Promise((resolve, reject) => {
+      const sock = this.secure
+        ? tls.connect({ host: this.host, port: this.port, servername: this.host })
+        : net.createConnection({ host: this.host, port: this.port });
+      const timer = setTimeout(() => {
+        try { sock.destroy(); } catch {}
+        reject(new ProviderError('SMTP connection timed out.', { status: 503, code: 'timeout' }));
+      }, this.timeoutMs);
+      timer.unref?.();
+      const event = this.secure ? 'secureConnect' : 'connect';
+      const onErr = () => {
+        clearTimeout(timer);
+        sock.removeListener(event, onConnect);
+        reject(new ProviderError('Could not connect to SMTP server.', { status: 503, code: 'network' }));
+      };
+      const onConnect = () => {
+        clearTimeout(timer);
+        sock.removeListener('error', onErr);
+        resolve(sock);
+      };
+      sock.once('error', onErr);
+      sock.once(event, onConnect);
+    });
+
+    const reader = createSmtpReader(socket, this.timeoutMs);
+    try {
+      const banner = await reader.readReply();
+      if (banner.code !== 220) throw new ProviderError('SMTP server returned an unexpected greeting.', { status: 502, code: 'provider-error' });
+      let ehlo = await reader.command('EHLO gymon.local', [250]);
+      if (!this.secure && ehlo.lines.some(line => /\bSTARTTLS\b/i.test(line))) {
+        await reader.command('STARTTLS', [220]);
+        await reader.upgradeTls(this.host);
+        ehlo = await reader.command('EHLO gymon.local', [250]);
+      }
+      if (this.username && this.password) {
+        const supportsPlain = ehlo.lines.some(line => /\bAUTH\b.*\bPLAIN\b/i.test(line));
+        if (supportsPlain) {
+          const token = Buffer.from(`\u0000${this.username}\u0000${this.password}`, 'utf8').toString('base64');
+          await reader.command(`AUTH PLAIN ${token}`, [235]);
+        } else {
+          await reader.command('AUTH LOGIN', [334]);
+          await reader.command(Buffer.from(this.username, 'utf8').toString('base64'), [334]);
+          await reader.command(Buffer.from(this.password, 'utf8').toString('base64'), [235]);
+        }
+      }
+      return reader;
+    } catch (error) {
+      reader.close();
+      throw error;
+    }
+  }
+
+  async testConnection() {
+    const session = await this.#openSession();
+    try {
+      await session.command('NOOP', [250]);
+      try { await session.command('QUIT', [221]); } catch {}
+      return { ok: true, host: this.host, port: this.port, secure: this.secure, authenticated: !!(this.username && this.password) };
+    } finally {
+      session.close();
+    }
+  }
+
+  async send({ to, subject = 'GymOn notification', text = '', html = '' } = {}) {
+    const recipient = cleanHeader(to, 254);
+    if (!validEmail(recipient)) throw new ProviderError('A valid recipient email address is required.', { status: 400, code: 'invalid-parameters' });
+    const fromEmail = validEmail(this.senderEmail) ? this.senderEmail : (validEmail(this.username) ? this.username : '');
+    if (!fromEmail) throw new ProviderError('Configure a valid SMTP sender email address first.', { status: 400, code: 'missing-sender-email' });
+    const bodyText = String(text ?? '').replace(/\r?\n/g, '\r\n');
+    const bodyHtml = typeof html === 'string' && html ? html.replace(/\r?\n/g, '\r\n') : '';
+    if (!bodyText.trim() && !bodyHtml.trim()) throw new ProviderError('Email message content is required.', { status: 400, code: 'invalid-parameters' });
+
+    const domain = fromEmail.split('@')[1] || 'gymon.local';
+    const messageId = `<${crypto.randomUUID()}@${domain}>`;
+    const safeName = this.senderName.replace(/["\\]/g, '');
+    const safeSubject = cleanHeader(subject || 'GymOn notification', 200);
+    const headers = [
+      `From: "${safeName}" <${fromEmail}>`,
+      `To: <${recipient}>`,
+      `Subject: ${safeSubject}`,
+      `Date: ${new Date().toUTCString()}`,
+      `Message-ID: ${messageId}`,
+      'MIME-Version: 1.0',
+    ];
+
+    let payload;
+    if (bodyHtml) {
+      const boundary = 'gymon_' + crypto.randomBytes(12).toString('hex');
+      headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+      payload = [
+        ...headers, '',
+        `--${boundary}`, 'Content-Type: text/plain; charset=utf-8', '', bodyText,
+        `--${boundary}`, 'Content-Type: text/html; charset=utf-8', '', bodyHtml,
+        `--${boundary}--`,
+      ].join('\r\n');
+    } else {
+      headers.push('Content-Type: text/plain; charset=utf-8');
+      payload = [...headers, '', bodyText].join('\r\n');
+    }
+    const stuffed = payload.replace(/(^|\r\n)\./g, '$1..');
+
+    const session = await this.#openSession();
+    let dataSubmitted = false;
+    try {
+      await session.command(`MAIL FROM:<${fromEmail}>`, [250]);
+      await session.command(`RCPT TO:<${recipient}>`, [250, 251]);
+      await session.command('DATA', [354]);
+      dataSubmitted = true;
+      await session.command(stuffed + '\r\n.', [250]);
+      try { await session.command('QUIT', [221]); } catch {}
+      return { status: 'accepted', messageId, providerStatus: 'SMTP_250' };
+    } catch (error) {
+      if (dataSubmitted && error instanceof ProviderError && (error.code === 'timeout' || error.code === 'network')) {
+        throw new ProviderError(error.message, { status: error.status, code: error.code, outcomeUnknown: true });
+      }
+      throw error;
+    } finally {
+      session.close();
+    }
+  }
 }

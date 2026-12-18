@@ -6,6 +6,7 @@ import { t } from '../lib/i18n.js'
 import { registerCustom, healCustomEx } from '../lib/exercises.js'
 import { syncGymInventory } from '../lib/gym-inventory.js'
 import { DEMO, DEMO_SEEDED } from '../lib/demo.js'
+import { offlineBuild } from '../lib/build-caps.js'
 import { rememberDefaultLang } from '../lib/default-lang.js'
 import { guestAllowed } from '../lib/guest.js'
 import { stateJson } from '../lib/state-json.js'
@@ -22,10 +23,12 @@ import { countChanges, syncFingerprint } from '../lib/sync-changes.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
 import { appBase } from '../lib/app-base.js'
 import { linkTokenFromSearch, stripLinkFromUrl } from '../lib/device-link.js'
-import { loadRemote, chooseLocal, forgetRemote, connect, connectWithProvider, normalizeServerUrl, renewToken } from '../lib/remote.js'
+import { loadRemote, chooseLocal, forgetRemote, connect, connectWithProvider, connectWithPassword, normalizeServerUrl, renewToken, saveMobileSignIn } from '../lib/remote.js'
+import { isEmbeddedSession } from '../lib/android-embedded-server.js'
 import { takeOidcReturn } from '../lib/oidc.js'
 import { loadCfAccess, reloadCfAccess } from '../lib/cf-access.js'
 import { loadCoachDevice, saveCoachDevice, coachDeviceSettings } from '../lib/coach-device.js'
+import { readLocalContacts, clearLocalContacts } from '../lib/local-account.js'
 import { initCoachSchedule } from '../lib/coach-schedule.js'
 import { RTL_LANGS } from '../lib/i18n-core.js'
 import { DEFAULT_TEMPLATE_ID } from '../lib/structuralBalanceTemplates.js'
@@ -70,6 +73,18 @@ const LOGOUT_OWED_KEY = 'gym_logout_owed'
 // question was open). Kept in storage so an app killed with the question open asks it again on
 // the next start instead of pushing the copy it still holds.
 const ADOPT_KEY = 'gym_adopt'
+// A phone's local mode is only a choice once someone tapped "Use on this device" (chooseLocalMode,
+// or Disconnect, which leaves the phone local on purpose). The pairing file alone is not proof:
+// builds before this one wrote `mode: 'local'` on a boot that never asked, and those phones opened
+// straight into guest mode. Without this mark the next boot asks once more, and the tap records it.
+const LOCAL_CHOSEN_KEY = 'gym_local_chosen'
+function localModeChosen(on) {
+  try {
+    if (on === undefined) return localStorage.getItem(LOCAL_CHOSEN_KEY) === '1'
+    if (on) localStorage.setItem(LOCAL_CHOSEN_KEY, '1'); else localStorage.removeItem(LOCAL_CHOSEN_KEY)
+  } catch { /* storage blocked: ask again next time */ }
+  return false
+}
 // Reads the mark with no argument, sets or clears it with one. Storage that cannot be read owes nothing.
 function logoutOwed(on) {
   try {
@@ -412,6 +427,7 @@ export const useStore = create((set, get) => {
   let pushAgain = false    // a push asked for while one was in flight — run once more after it
   let pulling = null       // the GET in flight, so two resume signals make one request
   let configFetch = null   // the /api/config in flight, so two callers make one request
+  let contactsFetch = null // the /api/account/contacts in flight, so two callers make one request
   let pushPending = false  // a change made before boot's pull — pushed once boot is through
   let forceNext = false    // the next push replaces the server copy outright (reset)
   // A backup import's replace: pushed against the revision the import's check read (importRead),
@@ -596,6 +612,7 @@ export const useStore = create((set, get) => {
     pushAgain = false
     pulling = null
     adopting = null
+    contactsFetch = null
   }
   // The session of the account and server this device syncs with now. Every way to another
   // account starts one on its own (newSession: setUser, the owner changing in another tab, a new
@@ -1132,6 +1149,8 @@ export const useStore = create((set, get) => {
     const hadMedia = keptHashes(get().S).size > 0
     get().setUser(null)
     localStorage.removeItem('gym_guest')
+    localStorage.removeItem('gym_guest_entry_choice')
+    set({ guestEntryConfirmed: false })
     forgetSync()
     releaseAdopt()   // the copy it was about is gone
     localStorage.removeItem(KEY)
@@ -1535,6 +1554,7 @@ export const useStore = create((set, get) => {
   if (keptHashes(S0).size) loadPending()
   meta.set(S0, { base: readStoredSync(), owed: storedOwed() })
   const user0 = (() => { try { return JSON.parse(localStorage.getItem('gym_user')) || null } catch { return null } })()
+  const guestEntryConfirmed0 = (() => { try { return localStorage.getItem('gym_guest_entry_choice') === '1' } catch { return false } })()
   adoptHold = !!user0 && readAdopt()?.uid === user0.id
   syncSession = { uid: user0?.id ?? null, server: serverBase() }
   const sync0 = { offline: false, pending: storedOwed(), auth: false, lastError: null, lastSynced: (() => { try { return +localStorage.getItem(SYNCED_AT_KEY) || 0 } catch { return 0 } })(), server: serverBase(), held: adoptHold }
@@ -1544,13 +1564,13 @@ export const useStore = create((set, get) => {
     S: S0,
     user: user0,
     ready: false,
+    guestEntryConfirmed: guestEntryConfirmed0,
     // The connection as the screens show it — see statusOf above for every field.
     sync: sync0,
     /* Instance capabilities from GET /api/config. `config.coach` is present only when the owner
        has both enabled the Coach and connected a provider — every Coach entry point in the app
        hangs off it via coachAvailable(), so an unconfigured instance renders exactly what it
        always did, and a configured one is the only place any of it appears. */
-    config: null,
     needsMobileOnboarding: false,   // mobile build only — set true by boot() on a genuine first launch
     // Mobile build only: the first-start permission steps (views/PermissionSteps.jsx) are due.
     // Set when that first launch's choice is made; never persisted, the steps keep their own
@@ -1788,8 +1808,15 @@ export const useStore = create((set, get) => {
     isGuest: () => localStorage.getItem('gym_guest') === '1',
     // Choosing to go on without a server ends whatever was said about the last one.
     setGuest(v) {
-      if (v) localStorage.setItem('gym_guest', '1'); else localStorage.removeItem('gym_guest')
-      set({})
+      if (v) {
+        localStorage.setItem('gym_guest', '1')
+        localStorage.setItem('gym_guest_entry_choice', '1')
+      } else {
+        localStorage.removeItem('gym_guest')
+        localStorage.removeItem('gym_guest_entry_choice')
+        if (MOBILE) localModeChosen(false)
+      }
+      set({ guestEntryConfirmed: !!v })
       if (v) setSync({ auth: false, offline: false, lastError: null })
     },
 
@@ -1797,6 +1824,59 @@ export const useStore = create((set, get) => {
     // fetch — the login screen and boot both read it, so it is fetched once and cached here
     // rather than by each screen that happens to need it.
     config: null,
+    contacts: null,
+    contactsLoaded: false,
+    setContacts(v) {
+      set(v && typeof v === 'object' && 'contacts' in v
+        ? { contacts: v, contactsLoaded: true }
+        : { contacts: v ?? null, contactsLoaded: false })
+    },
+    async loadContacts() {
+      if (DEMO || offlineBuild() || !get().user || (MOBILE && !pairedBase)) return null
+      if (contactsFetch) return contactsFetch
+      const tok = currentSession()
+      contactsFetch = (async () => {
+        try {
+          const res = await api('/api/account/contacts')
+          if (!isCurrent(tok)) return null
+          if (res && typeof res === 'object' && 'contacts' in res) {
+            let finalRes = res
+            const local = readLocalContacts()
+            if (local && (local.email || local.phone)) {
+              const missingEmail = !res.contacts?.email?.address && local.email
+              const missingPhone = !res.contacts?.phone?.number && local.phone
+              if (missingEmail || missingPhone) {
+                const patch = {
+                  ...(missingEmail ? { email: local.email } : {}),
+                  ...(missingPhone ? { phone: local.phone } : {}),
+                }
+                try {
+                  const synced = await api('/api/account/contacts', {
+                    method: 'PUT',
+                    body: JSON.stringify(patch),
+                  })
+                  if (!isCurrent(tok)) return null
+                  if (synced && typeof synced === 'object' && 'contacts' in synced) {
+                    finalRes = synced
+                    clearLocalContacts()
+                  }
+                } catch { /* 409 contact-taken or network error: never break login */ }
+              } else if (res.contacts?.email?.address && res.contacts?.phone?.number) {
+                clearLocalContacts()
+              }
+            }
+            set({ contacts: finalRes, contactsLoaded: true })
+            return finalRes
+          }
+          return null
+        } catch {
+          return null
+        } finally {
+          contactsFetch = null
+        }
+      })()
+      return contactsFetch
+    },
     async loadConfig() {
       if (get().config) return get().config
       return get().refreshConfig()
@@ -1885,7 +1965,9 @@ export const useStore = create((set, get) => {
         // session and is already the right answer, Coach or no Coach.
         if (get().config && !('coach' in get().config)) get().refreshConfig()
       } else { rejoined = false; adoptHold = false; localStorage.removeItem('gym_user') }
-      set({ user: u })
+      set((!u || (u?.id ?? null) !== was)
+        ? { user: u, contacts: null, contactsLoaded: false }
+        : { user: u })
       // Another account, or none: what is in flight was for the previous one (GHSA-656w-p99j-x8hf).
       if ((u?.id ?? null) !== was) newSession()
       setSync({ held: adoptHold })
@@ -2101,10 +2183,17 @@ export const useStore = create((set, get) => {
       if (!left.owed && !(await stashActive())) return { owed: true, count: 0, stashed: false }
       // The device is signed out either way. A request that did not get through leaves the cookie
       // behind, still valid, so the logout is owed until the server answers it (see boot).
+      const wasEmbedded = MOBILE && isEmbeddedSession()
       let out = null
       await dropPush()   // while the session can still tell the server which row is this browser's
       try { out = await api('/api/logout', { method: 'POST', body: '{}' }) } catch (e) { if (!MOBILE) logoutOwed(true) }
       await clearLocalSession()
+      if (wasEmbedded) {
+        await forgetRemote()
+        setPairedBase(null)
+        setSync({ server: null })
+        localModeChosen(false)
+      }
       // OIDC_LOGOUT: the provider's session ends too, in this browser (the phone has none of it).
       if (!MOBILE && typeof out?.provider_logout === 'string' && /^https?:\/\//.test(out.provider_logout)) window.location.assign(out.provider_logout)
       return left.owed ? owedResult(left, { stashed: true }) : { owed: false }
@@ -2112,10 +2201,14 @@ export const useStore = create((set, get) => {
 
     // Mobile-only ("connect to my server" onboarding, see App.jsx's needsMobileOnboarding).
     // Picking local — even before there's any data — persists the choice so onboarding never
-    // asks again.
-    async chooseLocalMode() {
+    // asks again, and marks this session a guest from that tap on: the same state a phone whose
+    // pairing file already says so gets at boot. Without this the first screen would hand over
+    // to the sign-in screen, which on a phone has no account to sign in to.
+    async chooseLocalMode({ permissionSteps = true } = {}) {
       await chooseLocal()
-      set({ needsMobileOnboarding: false, permSteps: true })
+      localModeChosen(true)
+      get().setGuest(true)
+      set({ needsMobileOnboarding: false, permSteps: permissionSteps })
     },
     // Redeems the pairing code shown in the browser (Settings → "Pair the mobile app") and
     // switches this device over to that account, same as signing in on the web does — the same
@@ -2126,23 +2219,42 @@ export const useStore = create((set, get) => {
     },
     // Signed in with the server's identity provider from the phone (lib/oidc-app.js): from there on
     // exactly what a pairing does.
-    async connectWithProvider(url, label, ask) {
+    async connectWithProvider(url, label, ask, opts = {}) {
       const user = await connectWithProvider(url, label)
+      await get().afterConnect(user, url, ask, opts)
+    },
+    async renewMobileToken(token) {
+      if (!MOBILE || typeof token !== 'string' || !token) return
+      const remote = await loadRemote().catch(() => null)
+      if (remote?.base) await renewToken(remote, token)
+    },
+    async connectWithPassword(url, opts, ask) {
+      const user = await connectWithPassword(url, opts)
       await get().afterConnect(user, url, ask)
     },
-    async afterConnect(user, url, ask) {
+    async completeMobileSignIn(base, session, ask, opts = {}) {
+      const user = await saveMobileSignIn(base, session)
+      await get().afterConnect(user, base, ask, { ...opts, permissionSteps: false })
+    },
+    async afterConnect(user, url, ask, { alwaysAsk = false, permissionSteps = true, onConnected } = {}) {
       // The account first, the address after: a copy another account still owed is kept aside
       // for it under the server it belongs to, not the one being paired.
-      get().setUser(user, { adopt: true })
+      get().setUser(user, { adopt: alwaysAsk ? { alwaysAsk: true } : true })
+      if (!permissionSteps) set({ needsMobileOnboarding: false })
+      onConnected?.()
       if (keeping) { await keeping; keeping = null }
       setPairedBase(normalizeServerUrl(url))
       setSync({ server: pairedBase })
+      if (MOBILE && !isEmbeddedSession() && get().coachLocal?.mode !== 'byok' && get().coachLocal?.mode !== 'off') {
+        await get().setCoachLocal({ mode: 'server' }).catch(() => {})
+      }
       await get().refreshConfig()   // what this server offers (the Coach, guest mode) — see boot()
-      await get().adoptProfile(ask)
+      await get().adoptProfile(ask, { alwaysAsk })
       await nativePersist(true)   // the file holds this account's copy before anything else can happen
       // Paired from the first-launch screen: the permission steps come next. From Settings later
       // on, nothing new is asked here.
-      set(st => ({ needsMobileOnboarding: false, permSteps: st.permSteps || st.needsMobileOnboarding }))
+      set(st => ({ needsMobileOnboarding: false, permSteps: st.permSteps || (permissionSteps && st.needsMobileOnboarding) }))
+      void get().loadContacts()
     },
     // Leaves remote mode and drops back to local-only, the way signOut does: never with changes
     // the server has not seen, unless `force` keeps them aside first. Same result as signOut;
@@ -2153,6 +2265,10 @@ export const useStore = create((set, get) => {
       await forgetRemote()
       setPairedBase(null)
       setSync({ server: null })
+      if (MOBILE && get().coachLocal?.mode === 'server') {
+        get().setCoachLocal({ mode: 'builtin' }).catch(() => {})
+      }
+      localModeChosen(true)
       get().setGuest(true)
       set({ ready: true })
       return r
@@ -2174,6 +2290,12 @@ export const useStore = create((set, get) => {
       if (left.owed && !(await stashOwed())) return owedResult(left, { stashed: false })
       if (!left.owed && !(await stashActive())) return { owed: true, count: 0, stashed: false }
       await clearLocalSession()
+      if (MOBILE) {
+        await forgetRemote()
+        setPairedBase(null)
+        setSync({ server: null })
+        localModeChosen(false)
+      }
       return left.owed ? owedResult(left, { stashed: true }) : { owed: false }
     },
 
@@ -2250,6 +2372,7 @@ export const useStore = create((set, get) => {
             }
             await get().pullState()
             if (!get().sync.lastError) await applyStash()   // only once the server really answered
+            void get().loadContacts()
           } catch (e) {
             // Whatever the answer — no network, a server error, a token the server no longer
             // accepts — the pairing, this copy and the account all stay, and what is owed stays
@@ -2280,12 +2403,22 @@ export const useStore = create((set, get) => {
           // again; the address is gone, so pairing asks for it.
           markOwed(true)
           failed({ status: 0, code: 'not-paired' }, { pending: true })
-        } else get().setGuest(true)
+        }
         syncReminder(get().S)
-        // Only a genuinely first launch — nothing chosen yet and nothing to lose either — offers
-        // the choice. Picking local (even with no data yet) persists that choice below and this
-        // never asks again.
-        finishBoot({ needsMobileOnboarding: !remote && !hasData(get().S) })
+        // The way this phone runs is recorded by the pairing file: `mode: 'remote'` when paired,
+        // `mode: 'local'` once "Use on this device" is picked (chooseLocalMode, Disconnect). For
+        // local, the file alone is not proof: builds before this one wrote it on a boot that never
+        // asked, and those phones opened straight into guest mode. The tap's own mark
+        // (LOCAL_CHOSEN_KEY) is what says someone chose it; without the mark the choice is asked
+        // now, and whatever data is here stays. "Use on this device" marks it for good. An account
+        // without a file is the phone above, not a first launch: it stays in the app, where the
+        // banner asks to pair again.
+        const chosenLocal = !!remote && localModeChosen()
+        const unchosen = !get().user && !chosenLocal
+        // clears a guest flag a build before this one set on its own, then sets it only for a
+        // choice that was actually recorded
+        if (!get().user) get().setGuest(!unchosen)
+        finishBoot({ needsMobileOnboarding: unchosen })
         return
       }
       // Demo build (GitHub Pages): no backend at all — seed once, stay in guest mode.
@@ -2353,6 +2486,7 @@ export const useStore = create((set, get) => {
         await get().pullState()
         if (!get().sync.lastError) await applyStash()   // only once the server really answered
         restampTz()
+        void get().loadContacts()
       } catch (e) {
         // The session ended (expired, revoked, signed out everywhere): back to the sign-in
         // screen, which says so. The copy stays here with its owner, and signing in again as the

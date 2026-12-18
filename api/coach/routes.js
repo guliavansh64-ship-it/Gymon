@@ -29,6 +29,55 @@ const USER_ERROR = {
 };
 const hostOf = url => { try { return url ? new URL(url).host : null; } catch { return null; } };
 const HTTP_FOR = { off: 503, busy: 409, cap: 429, consent: 403, shared: 409, unprivileged: 503 };
+const HIDDEN_PROVIDERS = new Set(['openai', 'codex', 'chatgpt']);
+
+function computeUsageStats(cfg, today) {
+  const log = Array.isArray(cfg?.log) ? cfg.log : [];
+  const jobsToday = cfg?.daily?.date === today ? (Number(cfg.daily.count) || 0) : 0;
+  let totalJobs = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let msSum = 0;
+  let msCount = 0;
+  const byKind = {};
+  const recentErrors = [];
+
+  for (const e of log) {
+    if (!e || typeof e !== 'object') continue;
+    totalJobs += 1;
+    const kind = typeof e.kind === 'string' && e.kind ? e.kind : 'unknown';
+    if (!byKind[kind]) byKind[kind] = { total: 0, succeeded: 0, failed: 0 };
+    byKind[kind].total += 1;
+    if (e.outcome === 'failed') {
+      failed += 1;
+      byKind[kind].failed += 1;
+      recentErrors.push({
+        at: e.at || null,
+        kind,
+        trigger: e.trigger || null,
+        errorClass: e.errorClass || 'failed',
+        ms: Number.isFinite(e.ms) ? e.ms : null,
+      });
+    } else {
+      succeeded += 1;
+      byKind[kind].succeeded += 1;
+    }
+    if (Number.isFinite(e.ms) && e.ms >= 0) {
+      msSum += e.ms;
+      msCount += 1;
+    }
+  }
+
+  return {
+    totalJobs,
+    succeeded,
+    failed,
+    jobsToday,
+    averageMs: msCount > 0 ? Math.round(msSum / msCount) : 0,
+    byKind,
+    recentErrors: recentErrors.slice(-10).reverse(),
+  };
+}
 
 // The one Sign in with ChatGPT in flight (admin only, ten-minute window: chatgpt-plan.js).
 let chatgptPending = null;
@@ -197,7 +246,7 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
     /* ------------------------------ admin ------------------------------ */
 
     'GET /api/admin/coach': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.read')) return;
       const cfg = cfgStore.load();
       const adapter = adapterFor(cfg.provider);
       // For the runtime-backed providers this asks "is the runtime there"; for an HTTPS one it
@@ -212,19 +261,22 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
         : await adapter.check(cfg, cfgStore.jobEnv(process.env.TMPDIR || '/tmp', cred?.ok ? cred : undefined));
       const log = cfg.log || [];
       const today = new Date().toISOString().slice(0, 10);
+      const usageStats = computeUsageStats(cfg, today);
       json(res, 200, {
         disabledByEnv: cfgStore.COACH_DISABLED,
         enabled: !!cfg.enabled,
         provider: cfg.provider,
-        providers: Object.entries(cfgStore.PROVIDERS).map(([id, p]) => ({
-          id, label: p.label, runtime: p.runtime,
-          setupToken: !!p.setupToken, deviceLogin: !!p.deviceLogin, apiKey: !!p.apiKeyEnv,
-          http: !!p.http, baseUrl: !!p.baseUrl, keyOptional: !!p.keyOptional, keyPlaceholder: p.keyPlaceholder || null,
-          defaultModel: p.defaultModel || null,
-          keyUrl: p.keyUrl || null, signIn: p.signIn || null, web: !!p.web, oauth: !!p.oauthEnv && !p.setupToken,
-          // Which providers already hold a key — so switching chips is visibly not a reset.
-          connected: !!(cfgStore.authFor(cfg, id) && cfgStore.authFor(cfg, id).data)
-        })),
+        providers: Object.entries(cfgStore.PROVIDERS)
+          .filter(([id]) => !HIDDEN_PROVIDERS.has(id))
+          .map(([id, p]) => ({
+            id, label: p.label, runtime: p.runtime,
+            setupToken: !!p.setupToken, deviceLogin: !!p.deviceLogin, apiKey: !!p.apiKeyEnv,
+            http: !!p.http, baseUrl: !!p.baseUrl, keyOptional: !!p.keyOptional, keyPlaceholder: p.keyPlaceholder || null,
+            defaultModel: p.defaultModel || null,
+            keyUrl: p.keyUrl || null, signIn: p.signIn || null, web: !!p.web, oauth: !!p.oauthEnv && !p.setupToken,
+            // Which providers already hold a key — so switching chips is visibly not a reset.
+            connected: !!(cfgStore.authFor(cfg, id) && cfgStore.authFor(cfg, id).data)
+          })),
         model: cfgStore.modelFor(cfg),
         models: cfg.models,
         baseUrl: cfgStore.providerMeta(cfg).http ? baseUrlFor(cfg.provider, cfg) : null,
@@ -262,7 +314,8 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
           : canDropPrivileges(),
         // Counts and outcomes only — never intake answers, payloads or proposals (FR-12/A4).
         // The same counter the instance cap reads, so the card and the cap cannot disagree.
-        jobsToday: cfg.daily?.date === today ? cfg.daily.count : 0,
+        jobsToday: usageStats.jobsToday,
+        usageStats,
         lastSuccess: cfgStore.lastSuccess(),
         lastError: cfgStore.lastError(),
         recent: log.slice(-20).reverse().map(e => ({ at: e.at, kind: e.kind, trigger: e.trigger, outcome: e.outcome, errorClass: e.errorClass, ms: e.ms }))
@@ -270,12 +323,15 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
     },
 
     'POST /api/admin/coach/config': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
       const body = await readBody(req);
       const patch = {};
       if (body.enabled !== undefined) patch.enabled = !!body.enabled;
       const current = cfgStore.load();
       if (body.provider !== undefined) {
+        if (HIDDEN_PROVIDERS.has(body.provider)) {
+          return json(res, 400, { error: 'this provider is disabled by policy', code: 'provider-disabled' });
+        }
         if (!cfgStore.PROVIDERS[body.provider]) return json(res, 400, { error: 'unknown provider' });
         // Credentials, model and endpoint are all keyed by provider — switching never drops them.
         patch.provider = body.provider;
@@ -345,7 +401,7 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
     },
 
     'POST /api/admin/coach/test': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
       const r = await jobs.testRun();
       json(res, 200, r);
     },
@@ -353,7 +409,7 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
     /* The models the configured endpoint serves, so the card can offer a list rather than a
        text field that goes stale with every model release. HTTPS providers only. */
     'POST /api/admin/coach/models': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
       const cfg = cfgStore.load();
       const adapter = adapterFor(cfg.provider);
       if (!adapter || typeof adapter.models !== 'function') return json(res, 200, { ok: false, error: 'this provider does not list models', models: [] });
@@ -366,7 +422,7 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
        machine), found by asking a fixed list of addresses for their models. Admin only, and the
        list never comes from the request, so it cannot be aimed anywhere else. */
     'POST /api/admin/coach/discover': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
       const hosts = ['ollama', 'lmstudio', 'llama', 'host.docker.internal', '172.17.0.1', 'localhost'];
       json(res, 200, { ok: true, found: await discoverLocal(candidatesFor(hosts)) });
     },
@@ -380,12 +436,15 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
        the configured provider actually declares, so a Codex key cannot be filed under Claude
        and then silently go nowhere at job time. */
     'POST /api/admin/coach/connect': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
       const body = await readBody(req);
       const cfg = cfgStore.load();
       // A key may be filed for a provider that is not the active one, so the chips can be
       // prepared ahead of switching; by default it is the active provider's.
       const provider = body.provider !== undefined ? String(body.provider) : cfg.provider;
+      if (HIDDEN_PROVIDERS.has(provider)) {
+        return json(res, 400, { error: 'this provider is disabled by policy', code: 'provider-disabled' });
+      }
       if (!cfgStore.PROVIDERS[provider]) return json(res, 400, { error: 'unknown provider' });
       const meta = cfgStore.PROVIDERS[provider];
       const type = String(body.type || '');
@@ -407,7 +466,8 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
        page that does not load, and Finish takes the address it shows. The verifier never leaves
        this server. 404 without the switch, like a route that is not there. */
     'POST /api/admin/coach/chatgpt/start': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
+      if (HIDDEN_PROVIDERS.has(CHATGPT)) return json(res, 400, { error: 'this provider is disabled by policy', code: 'provider-disabled' });
       if (!chatgptPlan.on() || !cfgStore.PROVIDERS[CHATGPT]) return json(res, 404, { error: 'not found' });
       const cfg = cfgStore.load();
       let hostId = cfg.chatgptHost;
@@ -419,7 +479,8 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
       json(res, 200, { url: s.url, redirect: chatgptPlan.REDIRECT_URI });
     },
     'POST /api/admin/coach/chatgpt/finish': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
+      if (HIDDEN_PROVIDERS.has(CHATGPT)) return json(res, 400, { error: 'this provider is disabled by policy', code: 'provider-disabled' });
       if (!chatgptPlan.on() || !cfgStore.PROVIDERS[CHATGPT]) return json(res, 404, { error: 'not found' });
       const body = await readBody(req);
       const cb = chatgptPlan.parseCallback(body.callback, chatgptPending);
@@ -443,7 +504,7 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
     },
 
     'POST /api/admin/coach/disconnect': async (req, res) => {
-      if (!requireAdmin(req, res)) return;
+      if (!requireAdmin(req, res, 'coach.manage')) return;
       const body = await readBody(req);
       const provider = body.provider !== undefined ? String(body.provider) : cfgStore.load().provider;
       if (!cfgStore.PROVIDERS[provider]) return json(res, 400, { error: 'unknown provider' });

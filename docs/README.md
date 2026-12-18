@@ -27,8 +27,9 @@ to install.
 
 | Guide | Read it when |
 |---|---|
-| [Self-hosting](SELF_HOSTING.md) | You're setting up an instance. Start here: running it, passkeys and HTTPS, users, backups, updates, troubleshooting |
-| [Free self-hosting on hardware you own](SELF_HOSTING_FREE.md) | You want to avoid paid cloud hosting: run Docker at home and use Tailscale privately or a tunnel for public access; hardware, internet and domain costs may still apply |
+| [Setup, Admin Dashboard & Free Deployment Guide](SETUP_AND_DEPLOYMENT.md) | **Start here** for direct `/admin` links, standalone admin bootstrap (`ADMIN_USERNAME` / `ADMIN_PASSWORD`), User Panel URLs, direct Node.js (`DATA_DIR=./data`) or Docker setup, Built-in Free AI Coach, password login defaults, and free public HTTPS deployment |
+| [Self-hosting](SELF_HOSTING.md) | You want the deep reference on reverse proxies, subpaths, OIDC, media uploads, backups, updates, and troubleshooting |
+| [Free self-hosting on hardware you own](SELF_HOSTING_FREE.md) | You want to run GymOn for free at home or on your own hardware using Docker or Node.js with Tailscale or Cloudflare Tunnel |
 | [HTTPS at home](SELF_HOSTING_HTTPS.md) | You want valid certificates on your LAN without exposing the server to the internet |
 | [On a Mac](SELF_HOSTING_MAC.md) | You want to run it on a Mac at home, with Colima instead of Docker Desktop and Tailscale for HTTPS |
 | [Kubernetes](SELF_HOSTING_KUBERNETES.md) | You run a cluster instead of Docker Compose |
@@ -39,6 +40,7 @@ to install.
 | [Routines library index](ROUTINES_LIBRARY.md) | You want to publish routines the AI Coach can suggest and import |
 | [API tokens](API_TOKENS.md) | A program (an assistant, a planner, a script) should see or change only some of your data |
 | [Integrations](INTEGRATIONS.md) | You're turning on webhooks (`INTEGRATIONS`), or letting them reach your home network |
+| [Notifications](NOTIFICATIONS.md) | You want SMS, WhatsApp or email messages (trial, expiry, receipts, OTPs) and need to configure a provider |
 | [Trainers](TRAINERS.md) | You're turning on gyms, gym leads and trainers (`TRAINERS`), or want admins to see training data again (`ADMIN_DATA_VIEW`) |
 | [NixOS](NIX.md) | You run NixOS and want GymOn native: flake packages and a NixOS module, no Docker |
 | [Security](../SECURITY.md) | You host it for other people, or want to report a vulnerability |

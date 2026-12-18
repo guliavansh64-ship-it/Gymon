@@ -24,16 +24,20 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
       json(res, e.status, { error: e.message, code: e.code, ...(e.extra || {}) });
     }
   };
-  const adminGuard = (budget, fn) => async (req, res) => {
-    if (!on()) return json(res, 404, { error: 'trainers are off on this server', code: 'trainers-off' });
-    const admin = requireAdmin(req, res); if (!admin) return;
-    const wait = budgets.take(budget, admin.id);
-    if (wait) return json(res, 429, { error: 'slow down a little', code: 'rate-limited', retryAfter: wait }, { 'Retry-After': String(wait) });
-    try { await fn(req, res, admin); }
-    catch (e) {
-      if (!(e instanceof OrgError)) throw e;
-      json(res, e.status, { error: e.message, code: e.code, ...(e.extra || {}) });
-    }
+  const adminGuard = (budget, permissionOrFn, maybeFn) => {
+    const permission = typeof permissionOrFn === 'string' ? permissionOrFn : null;
+    const fn = typeof permissionOrFn === 'function' ? permissionOrFn : maybeFn;
+    return async (req, res) => {
+      if (!on()) return json(res, 404, { error: 'trainers are off on this server', code: 'trainers-off' });
+      const admin = requireAdmin(req, res, permission); if (!admin) return;
+      const wait = budgets.take(budget, admin.id);
+      if (wait) return json(res, 429, { error: 'slow down a little', code: 'rate-limited', retryAfter: wait }, { 'Retry-After': String(wait) });
+      try { await fn(req, res, admin); }
+      catch (e) {
+        if (!(e instanceof OrgError)) throw e;
+        json(res, e.status, { error: e.message, code: e.code, ...(e.extra || {}) });
+      }
+    };
   };
   const nameOf = uid => userById(uid)?.name || '';
   const person = uid => ({ id: uid, name: nameOf(uid) });
@@ -279,7 +283,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
 
     /* ---------- the admin: gyms and roles ---------- */
     // Counts and names, never content: an admin runs the place, they do not read its members.
-    'GET /api/admin/gyms': adminGuard('admin.gyms', async (req, res) => {
+    'GET /api/admin/gyms': adminGuard('admin.gyms', 'overview.read', async (req, res) => {
       const o = org.get();
       json(res, 200, {
         leadMode: org.leadMode,
@@ -290,7 +294,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
       });
     }),
 
-    'POST /api/admin/gyms/new': adminGuard('admin.gyms', async (req, res, admin) => {
+    'POST /api/admin/gyms/new': adminGuard('admin.gyms', 'users.write', async (req, res, admin) => {
       const body = await readBody(req);
       const name = text(body.name, 60);
       if (!name) return json(res, 400, { error: 'a gym needs a name', code: 'name' });
@@ -300,7 +304,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
       json(res, 200, { ok: true, gym: g });
     }),
 
-    'POST /api/admin/gyms/update': adminGuard('admin.gyms', async (req, res, admin) => {
+    'POST /api/admin/gyms/update': adminGuard('admin.gyms', 'users.write', async (req, res, admin) => {
       const body = await readBody(req);
       const patch = {};
       if (typeof body.name === 'string') { patch.name = text(body.name, 60); if (!patch.name) return json(res, 400, { error: 'a gym needs a name', code: 'name' }); }
@@ -311,7 +315,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
       json(res, 200, { ok: true, gym: g });
     }),
 
-    'POST /api/admin/gyms/staff': adminGuard('admin.gyms', async (req, res, admin) => {
+    'POST /api/admin/gyms/staff': adminGuard('admin.gyms', 'users.write', async (req, res, admin) => {
       const body = await readBody(req);
       const role = body.role === 'lead' || body.role === 'trainer' ? body.role : null;
       if (!role) return json(res, 400, { error: 'role is lead or trainer', code: 'role' });
@@ -329,7 +333,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
     }),
 
     // A trainer without a gym (a personal trainer). Taking it away pauses their private members at once.
-    'POST /api/admin/user/trainer': adminGuard('admin.gyms', async (req, res, admin) => {
+    'POST /api/admin/user/trainer': adminGuard('admin.gyms', 'users.write', async (req, res, admin) => {
       const body = await readBody(req);
       const target = userById(idOf(body.id));
       if (!target) return json(res, 404, { error: 'no such user' });

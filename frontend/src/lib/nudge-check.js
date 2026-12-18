@@ -14,6 +14,7 @@
 import { MOBILE } from './mobile.js'
 import { isoOf } from './format.js'
 import { remoteAuth } from './api.js'
+import { isEmbeddedSession } from './android-embedded-server.js'
 
 // The id ranges syncReminder schedules (lib/mobile.js): workout-day reminders, then nudges.
 export const REMINDER_IDS = [1000, 1999]
@@ -72,7 +73,7 @@ export async function armNudgeCheck(S, notifications, now = Date.now()) {
   const p = await checkPlugin()
   if (!p) return false
   const r = S?.reminder
-  const auth = remoteAuth()
+  const auth = isEmbeddedSession() ? null : remoteAuth()
   const entries = r?.on && r.nudge && auth ? nudgeCheckPlan(notifications, now) : []
   try {
     if (!entries.length) { await p.NudgeCheck.disarm(); return false }

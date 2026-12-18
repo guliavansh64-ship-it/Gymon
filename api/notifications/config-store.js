@@ -4,14 +4,12 @@ import { atomicWrite } from '../durable.js';
 import { deriveKey, seal, open } from '../integrations/crypto.js';
 import { CHANNELS, EVENTS, VARIABLES, cloneDefaultEventChannels, cloneDefaultTemplates } from './events.js';
 
-const PROVIDER_IDS = ['sms', 'whatsapp', 'email'];
-// SendDesk's published docs describe a Baileys engine, and GymOn has not verified official
-// WhatsApp Business Platform status or provider approval. Keep live message sending hard-disabled.
-export const SENDDESK_LIVE_SENDING_APPROVED = false;
+const PROVIDER_IDS = ['sms', 'whatsapp', 'email', 'smtp', 'in_app', 'push'];
 const PRIORITIES = new Set(['HIGH', 'NORMAL', 'LOW']);
 const plainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
 const timeOrNull = value => Number.isFinite(value) && value > 0 ? value : null;
+const emailRe = /^[^\s@<>()[\]\\,;:"]{1,64}@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$/;
 
 function defaults() {
   return {
@@ -20,21 +18,25 @@ function defaults() {
       sms: { enabled: false, apiKey: null, simSlot: 0, priority: 'NORMAL', testPhone: '', lastTestAt: null, lastSuccessAt: null, lastError: null, usage: null, status: 'disconnected' },
       whatsapp: { enabled: false, apiKey: null, sessionId: 'default', testPhone: '', lastTestAt: null, lastSuccessAt: null, lastError: null, sessionStatus: 'UNKNOWN', wallet: null, pricing: null, status: 'disconnected' },
       email: { enabled: false, apiKey: null, senderName: 'GymOn', senderEmail: '', testRecipient: '', lastTestAt: null, lastSuccessAt: null, lastError: null, status: 'unavailable' },
+      smtp: { enabled: false, host: '', port: 587, secure: false, username: '', password: null, senderName: 'GymOn', senderEmail: '', testRecipient: '', lastTestAt: null, lastSuccessAt: null, lastError: null, status: 'disconnected' },
+      in_app: { enabled: true, lastTestAt: null, lastSuccessAt: null, lastError: null, status: 'connected' },
+      push: { enabled: false, lastTestAt: null, lastSuccessAt: null, lastError: null, status: 'disconnected' },
     },
     events: cloneDefaultEventChannels(),
     templates: cloneDefaultTemplates(),
+    reminders: { remind3Days: true, remind1Day: true, afterExpiryEnabled: true, afterExpiryDays: 3 },
   };
 }
 
 function safeError(value) {
   const text = cleanText(value, 200);
-  return text ? text.replace(/(?:Bearer\s+|X-API-Key\s*[:=]\s*)\S+/ig, '[redacted]') : null;
+  return text ? text.replace(/(?:Bearer\s+|X-API-Key\s*[:=]\s*|AUTH\s+PLAIN\s+)\S+/ig, '[redacted]') : null;
 }
 
 function capProvider(id, source = {}) {
   const base = defaults().providers[id];
   const out = { ...base, ...source };
-  out.enabled = source.enabled === true;
+  out.enabled = id === 'in_app' ? source.enabled !== false : source.enabled === true;
   out.apiKey = typeof source.apiKey === 'string' ? source.apiKey.slice(0, 8192) : null;
   if (id === 'sms') {
     out.simSlot = source.simSlot === 1 ? 1 : 0;
@@ -50,7 +52,7 @@ function capProvider(id, source = {}) {
       activeSimSlots: Number.isInteger(source.usage.activeSimSlots) ? Math.max(0, source.usage.activeSimSlots) : null,
     } : null;
   } else if (id === 'whatsapp') {
-    out.enabled = SENDDESK_LIVE_SENDING_APPROVED && source.enabled === true;
+    out.enabled = source.enabled === true;
     const sessionId = cleanText(source.sessionId || 'default', 60);
     out.sessionId = /^[A-Za-z0-9_-]{1,60}$/.test(sessionId) ? sessionId : 'default';
     out.testPhone = cleanText(source.testPhone, 80);
@@ -67,6 +69,23 @@ function capProvider(id, source = {}) {
       lowBalanceThreshold: Number.isFinite(source.pricing.lowBalanceThreshold) ? source.pricing.lowBalanceThreshold : null,
       currency: cleanText(source.pricing.currency || 'INR', 8),
     } : null;
+  } else if (id === 'smtp') {
+    out.apiKey = null;
+    out.host = cleanText(source.host, 255);
+    out.port = Number.isInteger(Number(source.port)) && Number(source.port) >= 1 && Number(source.port) <= 65535 ? Number(source.port) : 587;
+    out.secure = source.secure === true;
+    out.username = cleanText(source.username, 254);
+    out.password = typeof source.password === 'string' && source.password.length > 0 ? source.password.slice(0, 4096) : null;
+    out.senderName = cleanText(source.senderName || 'GymOn', 80) || 'GymOn';
+    out.senderEmail = cleanText(source.senderEmail, 254);
+    out.testRecipient = cleanText(source.testRecipient, 254);
+    out.status = out.host ? (source.status === 'connected' ? 'connected' : 'disconnected') : 'disconnected';
+  } else if (id === 'in_app') {
+    out.apiKey = null;
+    out.status = out.enabled ? 'connected' : 'disconnected';
+  } else if (id === 'push') {
+    out.apiKey = null;
+    out.status = out.enabled ? 'connected' : 'disconnected';
   } else {
     // IndiaMail intentionally cannot be configured until its real API contract is verified.
     out.enabled = false;
@@ -79,7 +98,7 @@ function capProvider(id, source = {}) {
   out.lastTestAt = timeOrNull(source.lastTestAt);
   out.lastSuccessAt = timeOrNull(source.lastSuccessAt);
   out.lastError = safeError(source.lastError);
-  if (id !== 'email') out.status = out.apiKey ? (source.status === 'connected' ? 'connected' : 'disconnected') : 'disconnected';
+  if (id === 'sms' || id === 'whatsapp') out.status = out.apiKey ? (source.status === 'connected' ? 'connected' : 'disconnected') : 'disconnected';
   return out;
 }
 
@@ -88,7 +107,7 @@ function capEvents(value) {
   if (!plainObject(value)) return defaultsMap;
   for (const event of EVENTS) {
     const channels = plainObject(value[event]) ? value[event] : {};
-    for (const channel of CHANNELS) defaultsMap[event][channel] = channel === 'whatsapp' && !SENDDESK_LIVE_SENDING_APPROVED ? false : channels[channel] === true;
+    for (const channel of CHANNELS) defaultsMap[event][channel] = channels[channel] === true;
   }
   return defaultsMap;
 }
@@ -101,7 +120,7 @@ export function validateTemplateContent(value, max = 2000) {
   for (const match of content.matchAll(token)) {
     if (!VARIABLES.includes(match[1])) return { ok: false, error: `unknown template variable: ${match[1]}` };
   }
-  const withoutKnown = content.replace(/{{\s*(?:user_name|user_email|user_phone|plan_name|plan_price|expiry_date|remaining_days|renewal_link|transaction_id)\s*}}/g, '');
+  const withoutKnown = content.replace(/{{\s*([^{}\s]+)\s*}}/g, (full, name) => (VARIABLES.includes(name) ? '' : full));
   if (/{{|}}/.test(withoutKnown)) return { ok: false, error: 'template contains an invalid variable' };
   return { ok: true, content };
 }
@@ -128,7 +147,7 @@ export class NotificationConfigStore {
     this.state = this.#load();
   }
 
-  #aad(provider) { return `gymon-notifications:v1:${provider}:apiKey`; }
+  #aad(provider, field = 'apiKey') { return `gymon-notifications:v1:${provider}:${field}`; }
 
   #load() {
     const base = defaults();
@@ -139,19 +158,34 @@ export class NotificationConfigStore {
     for (const id of PROVIDER_IDS) {
       const saved = plainObject(doc.providers?.[id]) ? doc.providers[id] : {};
       let apiKey = null;
+      let password = null;
       if (typeof saved.apiKey === 'string') apiKey = open(this.key, saved.apiKey, this.#aad(id));
-      providers[id] = capProvider(id, { ...saved, apiKey });
+      if (id === 'smtp' && typeof saved.password === 'string') password = open(this.key, saved.password, this.#aad('smtp', 'password'));
+      providers[id] = capProvider(id, { ...saved, apiKey, ...(id === 'smtp' ? { password } : {}) });
     }
-    return { v: 1, providers, events: capEvents(doc.events), templates: capTemplates(doc.templates) };
+    const reminders = plainObject(doc.reminders) ? doc.reminders : {};
+    return {
+      v: 1, providers, events: capEvents(doc.events), templates: capTemplates(doc.templates),
+      reminders: {
+        remind3Days: reminders.remind3Days !== false,
+        remind1Day: reminders.remind1Day !== false,
+        afterExpiryEnabled: reminders.afterExpiryEnabled !== false,
+        afterExpiryDays: Number.isInteger(reminders.afterExpiryDays) && reminders.afterExpiryDays >= 1 && reminders.afterExpiryDays <= 90 ? reminders.afterExpiryDays : 3,
+      },
+    };
   }
 
   #persist() {
     const providers = {};
     for (const id of PROVIDER_IDS) {
-      const { apiKey, ...rest } = this.state.providers[id];
-      providers[id] = { ...rest, apiKey: apiKey ? seal(this.key, apiKey, this.#aad(id)) : null };
+      const { apiKey, password, ...rest } = this.state.providers[id];
+      providers[id] = {
+        ...rest,
+        apiKey: apiKey ? seal(this.key, apiKey, this.#aad(id)) : null,
+        ...(id === 'smtp' ? { password: password ? seal(this.key, password, this.#aad('smtp', 'password')) : null } : {}),
+      };
     }
-    atomicWrite(this.file, JSON.stringify({ v: 1, providers, events: this.state.events, templates: this.state.templates }), 0o600);
+    atomicWrite(this.file, JSON.stringify({ v: 1, providers, events: this.state.events, templates: this.state.templates, reminders: this.state.reminders }), 0o600);
   }
 
   #provider(id) {
@@ -159,10 +193,33 @@ export class NotificationConfigStore {
     return this.state.providers[id];
   }
 
-  getSecret(id) { return this.#provider(id).apiKey || null; }
+  getSecret(id) {
+    const p = this.#provider(id);
+    return id === 'smtp' ? (p.password || null) : (p.apiKey || null);
+  }
 
   getProvider(id) {
     const p = this.#provider(id);
+    if (id === 'smtp') {
+      return {
+        enabled: p.enabled,
+        hasApiKey: !!p.password,
+        maskedApiKey: p.password ? '••••••••' : '',
+        hasPassword: !!p.password,
+        maskedPassword: p.password ? '••••••••' : '',
+        host: p.host,
+        port: p.port,
+        secure: p.secure,
+        username: p.username,
+        senderName: p.senderName,
+        senderEmail: p.senderEmail,
+        testRecipient: p.testRecipient,
+        lastTestAt: p.lastTestAt,
+        lastSuccessAt: p.lastSuccessAt,
+        lastError: p.lastError,
+        status: p.status,
+      };
+    }
     return {
       enabled: p.enabled,
       hasApiKey: !!p.apiKey,
@@ -182,6 +239,7 @@ export class NotificationConfigStore {
       providers: Object.fromEntries(PROVIDER_IDS.map(id => [id, this.getProvider(id)])),
       events: structuredClone(this.state.events),
       templates: structuredClone(this.state.templates),
+      reminders: structuredClone(this.state.reminders),
     };
   }
 
@@ -189,16 +247,59 @@ export class NotificationConfigStore {
     const current = this.#provider(id);
     if (id === 'email') throw Object.assign(new Error('IndiaMail configuration is blocked until its actual API documentation can be verified.'), { status: 409, code: 'documentation-unavailable' });
     if (!plainObject(patch)) throw Object.assign(new Error('provider settings must be an object'), { status: 400, code: 'invalid-settings' });
-    if (id === 'whatsapp' && patch.enabled === true && !SENDDESK_LIVE_SENDING_APPROVED) {
-      throw Object.assign(new Error('SendDesk live WhatsApp sending is disabled until official WhatsApp Business Platform approval and compliance are verified.'), { status: 409, code: 'senddesk-approval-unverified' });
-    }
     const next = { ...current };
+    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+    if (id === 'smtp') {
+      if (patch.host !== undefined) {
+        const host = cleanText(patch.host, 255);
+        if (host && /\s/.test(host)) throw Object.assign(new Error('SMTP host must not contain spaces'), { status: 400, code: 'invalid-smtp-host' });
+        next.host = host;
+      }
+      if (patch.port !== undefined) {
+        const port = Number(patch.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw Object.assign(new Error('SMTP port must be between 1 and 65535'), { status: 400, code: 'invalid-port' });
+        next.port = port;
+      }
+      if (patch.secure !== undefined) {
+        if (typeof patch.secure !== 'boolean') throw Object.assign(new Error('secure must be a boolean'), { status: 400, code: 'invalid-settings' });
+        next.secure = patch.secure;
+      }
+      if (patch.username !== undefined) next.username = cleanText(patch.username, 254);
+      if (typeof patch.password === 'string' && patch.password.length > 0) {
+        if (patch.password.length > 4096) throw Object.assign(new Error('SMTP password is too long'), { status: 400, code: 'invalid-password' });
+        next.password = patch.password;
+      }
+      if (patch.clearPassword === true || patch.clearApiKey === true) next.password = null;
+      if (patch.senderName !== undefined) next.senderName = cleanText(patch.senderName, 80) || 'GymOn';
+      if (patch.senderEmail !== undefined) {
+        const addr = cleanText(patch.senderEmail, 254);
+        if (addr && !emailRe.test(addr)) throw Object.assign(new Error('enter a valid SMTP sender email address'), { status: 400, code: 'invalid-email' });
+        next.senderEmail = addr;
+      }
+      if (patch.testRecipient !== undefined) {
+        const addr = cleanText(patch.testRecipient, 254);
+        if (addr && !emailRe.test(addr)) throw Object.assign(new Error('enter a valid SMTP test recipient email address'), { status: 400, code: 'invalid-email' });
+        next.testRecipient = addr;
+      }
+      if (next.enabled && !next.host) throw Object.assign(new Error('configure an SMTP host before enabling SMTP email'), { status: 409, code: 'missing-smtp-host' });
+      next.status = 'disconnected';
+      next.lastError = null;
+      this.state.providers[id] = capProvider(id, next);
+      this.#persist();
+      return this.getProvider(id);
+    }
+    if (id === 'in_app' || id === 'push') {
+      next.status = next.enabled ? 'connected' : 'disconnected';
+      next.lastError = null;
+      this.state.providers[id] = capProvider(id, next);
+      this.#persist();
+      return this.getProvider(id);
+    }
     if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
       if (patch.apiKey.length > 4096) throw Object.assign(new Error('API key is too long'), { status: 400, code: 'invalid-api-key' });
       next.apiKey = patch.apiKey.trim();
     }
     if (patch.clearApiKey === true) next.apiKey = null;
-    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
     if (id === 'sms') {
       if (patch.simSlot !== undefined) {
         if (patch.simSlot !== 0 && patch.simSlot !== 1) throw Object.assign(new Error('SIM slot must be 0 or 1'), { status: 400, code: 'invalid-sim-slot' });
@@ -219,7 +320,7 @@ export class NotificationConfigStore {
       if (patch.testPhone !== undefined) next.testPhone = cleanText(patch.testPhone, 80);
     }
     if (next.enabled && !next.apiKey) throw Object.assign(new Error('save an API key before enabling this provider'), { status: 409, code: 'missing-key' });
-    next.status = next.apiKey ? 'disconnected' : 'disconnected';
+    next.status = 'disconnected';
     next.lastError = null;
     this.state.providers[id] = capProvider(id, next);
     this.#persist();
@@ -240,6 +341,18 @@ export class NotificationConfigStore {
     return structuredClone(this.state.events);
   }
 
+  updateReminders(value = {}) {
+    if (!plainObject(value)) throw Object.assign(new Error('reminder settings must be an object'), { status: 400, code: 'invalid-reminders' });
+    const current = this.state.reminders;
+    for (const key of ['remind3Days', 'remind1Day', 'afterExpiryEnabled']) {
+      if (value[key] !== undefined && typeof value[key] !== 'boolean') throw Object.assign(new Error(`${key} must be a boolean`), { status: 400, code: 'invalid-reminders' });
+    }
+    if (value.afterExpiryDays !== undefined && (!Number.isInteger(value.afterExpiryDays) || value.afterExpiryDays < 1 || value.afterExpiryDays > 90)) throw Object.assign(new Error('afterExpiryDays must be between 1 and 90'), { status: 400, code: 'invalid-reminder-days' });
+    this.state.reminders = { ...current, ...value };
+    this.#persist();
+    return structuredClone(this.state.reminders);
+  }
+
   updateTemplates(value) {
     if (!plainObject(value)) throw Object.assign(new Error('templates must be an object'), { status: 400, code: 'invalid-templates' });
     for (const event of EVENTS) {
@@ -250,7 +363,18 @@ export class NotificationConfigStore {
         if (!check.ok) throw Object.assign(new Error(`${event}/${channel}: ${check.error}`), { status: 400, code: 'invalid-template' });
       }
     }
-    this.state.templates = capTemplates({ ...this.state.templates, ...value });
+    // Merge per event and per channel so saving one channel keeps its siblings intact.
+    const merged = structuredClone(this.state.templates);
+    for (const event of EVENTS) {
+      if (!plainObject(value[event])) continue;
+      merged[event] = { ...(merged[event] || {}) };
+      for (const channel of CHANNELS) {
+        const row = value[event][channel];
+        if (!plainObject(row)) continue;
+        merged[event][channel] = { ...(merged[event][channel] || {}), ...row };
+      }
+    }
+    this.state.templates = capTemplates(merged);
     this.#persist();
     return structuredClone(this.state.templates);
   }

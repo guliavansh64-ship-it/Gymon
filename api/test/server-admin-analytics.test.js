@@ -103,3 +103,35 @@ test('standalone admin analytics is protected and reports aggregate server recor
   assert.equal((await h.get('/api/admin/analytics?days=14')).status, 400);
   assert.equal(h.log.split('\n').filter(line => /^\s+at /.test(line)).length, 0, h.log);
 });
+
+test('overview exposes only the short lists, notes persist, and force sign-out ends old sessions', async t => {
+  const h = await startServer(t);
+  const overview = await h.get('/api/admin/overview?days=7');
+  assert.equal(overview.status, 200, h.log);
+  assert.equal(overview.body.range.days, 7);
+  assert.equal(overview.body.overview.totals.trialUsers, 1);
+  assert.equal(overview.body.overview.totals.activeSubscribers, 0);
+  assert.equal(overview.body.overview.revenue.available, false);
+  assert.ok(overview.body.overview.recentUsers.some(row => row.name === 'Private Analytics User'));
+  assert.equal(overview.body.overview.expiring.length, 1);
+
+  const post = (route, body) => fetch(h.api + route, {
+    method: 'POST',
+    headers: { Cookie: ADMIN_COOKIE, 'content-type': 'application/json', Origin: 'http://localhost:8080' },
+    body: JSON.stringify(body),
+  });
+
+  let response = await post('/api/admin/user/note', { id: USER, note: 'Called about the trial.' });
+  assert.equal(response.status, 200, h.log);
+  const saved = await response.json();
+  assert.equal(saved.notes.length, 1);
+  const detail = await h.get('/api/admin/user?id=' + USER);
+  assert.equal(detail.body.user.adminNotes[0].text, 'Called about the trial.');
+
+  const before = await fetch(h.api + '/api/data', { headers: { Cookie: userCookie(USER) } });
+  assert.equal(before.status, 200);
+  response = await post('/api/admin/user/logout-all', { id: USER });
+  assert.equal(response.status, 200, h.log);
+  const after = await fetch(h.api + '/api/data', { headers: { Cookie: userCookie(USER) } });
+  assert.equal(after.status, 401, 'the session minted before the admin action no longer works');
+});

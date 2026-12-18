@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DENSITIES, IOS_SIZE, PREVIEW, ROOT, draw, files, pngInfo, scene } from './app-icons.mjs'
+import { SEASONAL_LOGO_IDS, toAliasName, toSnakeId } from './generate-gymon-icons.mjs'
 import { APP_ICON_VARIANTS } from '../src/lib/app-icon-variants.js'
 
 const read = rel => readFileSync(join(ROOT, rel), 'utf8')
@@ -138,16 +139,28 @@ describe('Android launcher aliases', () => {
   })
 
   it('has one launcher alias per icon, only the original enabled', () => {
-    expect(launchers.map(a => attr(a, 'name'))).toEqual(APP_ICON_VARIANTS.map(v => '.' + v.android))
+    const seasonalNames = SEASONAL_LOGO_IDS.map(id => '.' + toAliasName(id))
+    const legacyNames = APP_ICON_VARIANTS.map(v => '.' + v.android)
+    expect(launchers.map(a => attr(a, 'name'))).toEqual([...legacyNames, ...seasonalNames])
     for (const a of launchers) {
-      const v = APP_ICON_VARIANTS.find(x => '.' + x.android === attr(a, 'name'))
+      const name = attr(a, 'name')
       expect(attr(a, 'targetActivity')).toBe('.MainActivity')
       expect(attr(a, 'exported')).toBe('true')
       expect(a).toMatch(/android\.intent\.action\.MAIN/)
-      expect(attr(a, 'enabled')).toBe(v.id === 'default' ? 'true' : 'false')
-      const icon = v.id === 'default' ? 'ic_launcher' : `ic_launcher_${v.id}`
-      expect(attr(a, 'icon')).toBe(`@mipmap/${icon}`)
-      expect(attr(a, 'roundIcon')).toBe(`@mipmap/${icon}_round`)
+      expect(attr(a, 'enabled')).toBe(name === '.IconDefault' ? 'true' : 'false')
+      const seasonalId = SEASONAL_LOGO_IDS.find(id => '.' + toAliasName(id) === name)
+      if (seasonalId) {
+        const icon = `ic_gymon_${toSnakeId(seasonalId)}`
+        expect(attr(a, 'icon')).toBe(`@mipmap/${icon}`)
+        expect(attr(a, 'roundIcon')).toBe(`@mipmap/${icon}_round`)
+      } else if (name === '.IconHalloween' || name === '.IconChristmas') {
+        const icon = name === '.IconChristmas' ? 'ic_gymon_christmas' : 'ic_gymon_halloween'
+        expect(attr(a, 'icon')).toBe(`@mipmap/${icon}`)
+        expect(attr(a, 'roundIcon')).toBe(`@mipmap/${icon}_round`)
+      } else {
+        expect(attr(a, 'icon')).toBe('@mipmap/ic_launcher')
+        expect(attr(a, 'roundIcon')).toBe('@mipmap/ic_launcher_round')
+      }
     }
   })
 

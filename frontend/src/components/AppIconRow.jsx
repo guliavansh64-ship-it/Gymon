@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { t } from '../lib/i18n.js'
-import { appIconState, setAppIcon } from '../lib/app-icon.js'
+import { appIconState, setAppIcon, markManualAppIcon } from '../lib/app-icon.js'
 import { APP_ICON_VARIANTS, offeredIcons } from '../lib/app-icon-variants.js'
 import { seasonNow, useSeasonDay } from '../lib/season-clock.js'
 import { useUI } from '../store/useUI.js'
@@ -25,6 +25,7 @@ export default function AppIconRow({ prizes = [] }) {
     setBusy(true)
     try {
       const r = await setAppIcon(id)
+      markManualAppIcon(id)
       setState({ name: r.name })
       if (r.later) useUI.getState().toast(t('New icon on its way. It shows up once you leave the app.'))
     } catch (e) {

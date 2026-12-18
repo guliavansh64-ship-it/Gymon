@@ -136,8 +136,7 @@ export async function loadRemoteFile() {
   } catch (e) { return null }   // never decided yet
 }
 
-export async function saveRemoteFile(data) {
-  try {
+export async function saveRemoteFile(data, { required = false } = {}) {  try {
     const { Filesystem, Encoding } = await import('@capacitor/filesystem')
     const directory = await remoteDir()
     await Filesystem.writeFile({ path: REMOTE_FILE, directory, data: JSON.stringify(data), encoding: Encoding.UTF8, recursive: true })
@@ -145,7 +144,7 @@ export async function saveRemoteFile(data) {
     // which does nothing while the folder does not exist yet: the first write creates it, so
     // one more lookup marks it now rather than on the next launch.
     if (directory !== (await import('@capacitor/filesystem')).Directory.Data) await Filesystem.stat({ path: REMOTE_FILE, directory })
-  } catch (e) { /* worst case: onboarding asks again next launch */ }
+  } catch (e) { if (required) throw e }
 }
 
 // Keep enough dates queued to cover normal app use between foregrounds without creating an

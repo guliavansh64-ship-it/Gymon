@@ -33,7 +33,7 @@ test('a flat v1.2.11 file is lifted onto its provider', () => {
 
 test('a flat file whose provider was retired keeps nothing from it', () => {
   const c = onDisk({ provider: 'gemini-cli', model: 'x', boundUid: 'alice', auth: { type: 'apikey', data: cfg.encrypt({ token: 't' }) } });
-  assert.equal(c.provider, 'fixture');
+  assert.equal(c.provider, 'builtin');
   assert.deepEqual(c.auth, {});
   assert.deepEqual(c.models, {});
   assert.deepEqual(c.boundUid, {});

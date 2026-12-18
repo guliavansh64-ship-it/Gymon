@@ -28,8 +28,14 @@ export function moderationRoutes({ json, readBody, readSession, readAdminSession
   // Standalone admins (via admin portal cookie) and a gym's leads for that gym's items.
   const modGuard = fn => async (req, res) => {
     if (!cfg.on) return off(res);
-    const user = (readAdminSession && readAdminSession(req)) || readSession(req);
-    if (!user) return json(res, 401, { error: 'not signed in' });
+    let user = null;
+    if (readAdminSession && readAdminSession(req)) {
+      user = requireAdmin(req, res, 'catalogue.manage');
+      if (!user) return;
+    } else {
+      user = readSession(req);
+      if (!user) return json(res, 401, { error: 'not signed in' });
+    }
     const wait = budgets.take('admin.gyms', user.id);
     if (wait) return json(res, 429, { error: 'slow down a little', code: 'rate-limited', retryAfter: wait }, { 'Retry-After': String(wait) });
     await fn(req, res, user);
@@ -116,7 +122,7 @@ export function moderationRoutes({ json, readBody, readSession, readAdminSession
     // for review, or auto-hidden by reports) are out of sight already and keep their status.
     'POST /api/admin/users/{uid}/sharing': async (req, res) => {
       if (!cfg.on) return off(res);
-      const admin = requireAdmin(req, res); if (!admin) return;
+      const admin = requireAdmin(req, res, 'catalogue.manage'); if (!admin) return;
       const wait = budgets.take('admin.gyms', admin.id);
       if (wait) return json(res, 429, { error: 'slow down a little', code: 'rate-limited', retryAfter: wait }, { 'Retry-After': String(wait) });
       const body = await readBody(req);

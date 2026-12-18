@@ -10,7 +10,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
    where the server offers it, OIDC_ONLY leaves it alone (passkeys tucked away for admins), and a
    refusal on the way back is said on the screen. */
 const mocks = vi.hoisted(() => {
-  const state = { webauthn: true, config: null, sheets: [] }
+  const state = { webauthn: true, config: null, sheets: [], navigate: vi.fn() }
   state.snapshot = () => ({
     config: state.config, S: {},
     setUser: vi.fn(), adoptProfile: vi.fn(), setGuest: vi.fn(), loadConfig: vi.fn(async () => state.config),
@@ -34,6 +34,7 @@ vi.mock('../lib/api.js', () => ({
   api: vi.fn(), passkeyAssertion: vi.fn(), passwordLogin: vi.fn(), passwordRegister: vi.fn(), passwordResetRedeem: vi.fn(),
 }))
 vi.mock('../lib/oidc.js', async orig => ({ ...(await orig()), startWebSignIn: vi.fn() }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }))
 vi.mock('../lib/demo.js', () => ({ DEMO: false, REPO: 'https://example.invalid' }))
 vi.mock('../sheets.jsx', () => ({ askAddDeviceData: vi.fn(), confirmSheet: vi.fn() }))
 

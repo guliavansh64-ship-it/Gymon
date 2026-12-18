@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 're
 import { DEMO } from './lib/demo.js'
 import { useDailyWebdav } from './lib/use-daily-webdav.js'
 import { offlineBuild } from './lib/build-caps.js'
-import { hideBoot } from './lib/boot.js'
+import { hideBoot, handOverFromLaunchScreen } from './lib/boot.js'
 import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation, useNavigationType } from 'react-router-dom'
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
@@ -11,6 +11,7 @@ import { setWeightDecimals, isoOf } from './lib/format.js'
 import { withWatchForm } from './lib/daily-form.js'
 import { accentValue, applyAccent } from './lib/accent.js'
 import { applyGymonBrandAssets, resolveGymonAccent, resolveGymonLogo, setActiveGymonLogo } from './lib/gymon-logos.js'
+import { syncAutoAppIcon } from './lib/app-icon.js'
 import { seasonNow, useSeasonDay } from './lib/season-clock.js'
 import { setLang, useLang, baseLang, t } from './lib/i18n.js'
 import { effectiveLang } from './lib/default-lang.js'
@@ -55,7 +56,7 @@ import { MOBILE, nativePlatform } from './lib/mobile.js'
 import { isOn } from './lib/modules.js'
 import { useTour } from './lib/tour.js'
 import { useTourOffer } from './lib/tour-offer.js'
-import { exitWorkoutEdit, startFlow, beginWorkout, bwSheet, finishWorkoutNow, confirmSheet } from './sheets.jsx'
+import { exitWorkoutEdit, startFlow, beginWorkout, bwSheet, finishWorkoutNow, confirmSheet, askAddDeviceData } from './sheets.jsx'
 import { BrandMark } from './components/BrandLogo.jsx'
 import TabBar from './components/TabBar.jsx'
 import { startOrPreview, startPickerSheet } from './components/StartSheets.jsx'
@@ -69,10 +70,13 @@ import TimerFlash from './components/TimerFlash.jsx'
 import { SeasonalLayer } from './components/Seasonal.jsx'
 import { WrappedLayer } from './components/WrappedEntry.jsx'
 import { openDeviceLinkRedeem } from './components/Passkeys.jsx'
+import { androidAuth, androidLogin, initialAndroidServer } from './lib/android-auth.js'
+import { openContactPrompt } from './components/ContactPromptSheet.jsx'
 import { useAnimPacksBoot, useAnimOffer } from './components/Animations.jsx'
 import { useNfcTagLinks } from './components/Nfc.jsx'
 import { useRoutineLinks } from './components/RoutineShare.jsx'
 import Login from './views/Login.jsx'
+import MaintenanceScreen from './components/MaintenanceScreen.jsx'
 import MobileOnboarding from './views/MobileOnboarding.jsx'
 import PermissionSteps from './views/PermissionSteps.jsx'
 import Home from './views/Home.jsx'
@@ -120,6 +124,7 @@ const Muscles = lazyView(() => import('./views/Muscles.jsx'))
 // The community library of the server (views/Community.jsx): only with LIBRARY=on and the module on.
 const Community = lazyView(() => import('./views/Community.jsx'))
 const SettingsRoute = lazyView(() => import('./views/Settings.jsx').then(m => ({ default: m.SettingsRoute })))
+const PaymentCheckout = lazyView(() => import('./views/PaymentCheckout.jsx'))
 // The app tour's overlay (components/Tour.jsx): fetched when it opens, never before.
 const loadTour = () => import('./components/Tour.jsx')
 const Tour = lazy(loadTour)
@@ -179,8 +184,12 @@ function Shell() {
   // A circuit's clock that was running before a reload carries on from where it is now.
   useEffect(() => { if (!ready) return; wireCircuit(); restoreCircuit() }, [ready])
   const isGuest = useStore(s => s.isGuest())
+  const guestEntryConfirmed = useStore(s => s.guestEntryConfirmed)
   const needsMobileOnboarding = useStore(s => s.needsMobileOnboarding)
   const permSteps = useStore(s => s.permSteps)
+  const contacts = useStore(s => s.contacts)
+  const contactsLoaded = useStore(s => s.contactsLoaded)
+  const syncHeld = useStore(s => s.sync?.held)
   const langV = useLang()   // re-renders the whole shell when the language (pack) changes
   useEffect(() => { setNav(navigate) }, [navigate])
   // Android: Settings → Screen orientation (#821), this device's own choice.
@@ -201,15 +210,22 @@ function Shell() {
   const seasonDay = useSeasonDay()
   const now = seasonNow()
   const activeGymon = resolveGymonLogo(S, now)
-  useEffect(() => {
-    setActiveGymonLogo(activeGymon)
-    applyGymonBrandAssets(activeGymon)
-  }, [activeGymon.id, activeGymon.reason, activeGymon.hex, seasonDay])
   // A preset key, or the user's own colour as '#rrggbb' (lib/accent.js). Seasonal & festival
   // themes automatically colour the app unless turned off (GymonLogoPicker Auto / Off) or a
   // built-in overlay colour (Spooky / Festive colors) overrides it; saved accent is never erased.
   const accent = resolveGymonAccent(S, accentValue(S), now, activeGymon)
-  useEffect(() => { applyPrefs(S.theme, accent) }, [S.theme, accent])
+  useEffect(() => {
+    setActiveGymonLogo(activeGymon)
+    applyPrefs(S.theme, accent)
+    applyGymonBrandAssets(activeGymon, {
+      persist: ready,
+      theme: resolveTheme(S.theme),
+      accent,
+    })
+  }, [activeGymon.id, activeGymon.reason, activeGymon.hex, activeGymon.src, S.theme, accent, ready, seasonDay])
+  useEffect(() => {
+    if (ready && MOBILE && !DEMO) syncAutoAppIcon(activeGymon.id).catch(() => {})
+  }, [activeGymon.id, ready])
   // Settings → Icons: openGym's own or the emoji (components/Glyph.jsx, index.css .glyph).
   useEffect(() => { document.documentElement.dataset.icons = S.icons === 'emoji' ? 'emoji' : 'opengym' }, [S.icons])
   // Settings → Icons → your own streak flame and freeze: the tints around them come from their
@@ -234,14 +250,40 @@ function Shell() {
   useEffect(() => {
     if (S.theme !== 'system' || !window.matchMedia) return
     const mql = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = () => applyPrefs(S.theme, accent)
+    const onChange = () => {
+      applyPrefs(S.theme, accent)
+      applyGymonBrandAssets(activeGymon, {
+        persist: ready,
+        theme: resolveTheme(S.theme),
+        accent,
+      })
+    }
     mql.addEventListener('change', onChange)
     return () => mql.removeEventListener('change', onChange)
-  }, [S.theme, accent])
+  }, [S.theme, accent, activeGymon.id, activeGymon.src, activeGymon.hex, ready])
   // A profile that never picked a language follows the instance default or the browser (#303) —
   // worked out here, on this device, and never written into the synced state (lib/default-lang.js).
   const config = useStore(s => s.config)
+  const publicSite = config?.site || {}
+  const systemSite = publicSite.system || publicSite
   const lang = effectiveLang(S, config)
+  useEffect(() => {
+    const onMaintenance = event => useStore.setState(state => ({
+      config: {
+        ...(state.config || {}),
+        site: {
+          ...(state.config?.site || {}),
+          system: {
+            ...(state.config?.site?.system || {}),
+            maintenanceMode: true,
+            ...(event.detail?.message ? { maintenanceMessage: event.detail.message } : {}),
+          },
+        },
+      },
+    }))
+    window.addEventListener('gymon:maintenance', onMaintenance)
+    return () => window.removeEventListener('gymon:maintenance', onMaintenance)
+  }, [])
   useEffect(() => { setLang(lang, S.enParens?.[baseLang(lang)] ?? true, S.enOnly?.[baseLang(lang)] === true) }, [lang, S.enParens, S.enOnly])
   // Same shape as the language: a module-level display setting, pushed when it changes (#139).
   // The profile's weight step (Settings → Weight step, lib/weight-step.js) stands in for each lift's
@@ -276,8 +318,29 @@ function Shell() {
   useEffect(() => {
     if (!ready || !linkCode || linkOffered.current) return
     linkOffered.current = true
-    openDeviceLinkRedeem()
-  }, [ready, linkCode])
+    if (!androidLogin) { openDeviceLinkRedeem(); return }
+    if (offlineBuild()) return
+    const base = useStore.getState().sync?.server || initialAndroidServer()
+    const auth = androidAuth(base, (session, opts, resolvedBase = base) => useStore.getState().completeMobileSignIn(resolvedBase, session, askAddDeviceData, opts))
+    openDeviceLinkRedeem({ auth })
+  }, [ready, linkCode, navigate])
+  // Hydrate user contacts for signed-in non-guest users and prompt once per session if Gmail or phone is missing.
+  useEffect(() => {
+    if (!ready || !user || isGuest || DEMO || offlineBuild() || needsMobileOnboarding || permSteps || contactsLoaded) return
+    useStore.getState().loadContacts()
+  }, [ready, user?.id, isGuest, needsMobileOnboarding, permSteps, contactsLoaded])
+  const contactPromptedFor = useRef(null)
+  useEffect(() => {
+    if (DEMO || offlineBuild() || !ready || needsMobileOnboarding || permSteps) return
+    // Signed-in accounts only. A guest has no account to complete, and the sheet's own copy
+    // ("so your account is complete...") says nothing true to them: their details belong in
+    // Settings → Contacts, kept on the device until an account is signed into.
+    if (!user || isGuest || syncHeld || !contactsLoaded) { contactPromptedFor.current = null; return }
+    if (contacts?.contacts?.email?.address && contacts?.contacts?.phone?.number) return
+    if (contactPromptedFor.current === user.id) return
+    contactPromptedFor.current = user.id
+    openContactPrompt()
+  }, [ready, user?.id, isGuest, needsMobileOnboarding, permSteps, syncHeld, contactsLoaded, contacts?.contacts?.email?.address, contacts?.contacts?.phone?.number])
   useEffect(() => {
     const onScroll = () => {
       // Modals pins the body while a sheet is open; scrollY is 0 then, not a position.
@@ -361,15 +424,16 @@ function Shell() {
   // brings it back. Finishing stays in the workout's own header and list, not in a bottom button
   // (owner, 2026-10-14: the bottom Complete / Finish button of #563 is gone again).
   const inWorkout = loc.pathname === '/workout' && !!S.active
+  const authed = !!user || (isGuest && guestEntryConfirmed)
   useEffect(() => {
-    document.body.classList.toggle('no-tabbar', inWorkout)
+    document.body.classList.toggle('no-tabbar', inWorkout || !authed || loc.pathname === '/login' || loc.pathname.startsWith('/checkout/'))
     return () => document.body.classList.remove('no-tabbar')
-  }, [inWorkout])
+  }, [inWorkout, authed, loc.pathname])
   // The chat owns the bottom of the screen as well: its composer sits where the tabs would be.
   // The first-launch card has no tabs either: they changed the route behind it.
-  const noTabs = inWorkout || loc.pathname === '/coach' || needsMobileOnboarding || permSteps
-
-  const authed = user || isGuest
+  // An older guest session gets one explicit entry choice after this update. Once they tap
+  // Continue without account, that choice is remembered and future launches go straight in.
+  const noTabs = inWorkout || loc.pathname === '/coach' || loc.pathname === '/login' || loc.pathname.startsWith('/checkout/') || needsMobileOnboarding || permSteps || !authed
   // The first setup is through (sign-in or "Use on this device", and the phone's permission
   // steps): "Want a 1-minute tour?" once, on a profile with nothing logged yet, or "Finish the
   // tour?" once after one was closed halfway (lib/tour.js). In the first idle moment after the
@@ -386,21 +450,31 @@ function Shell() {
   useTourOffer(setupDone, loadTour)
   // The boot screen in index.html covers the start; it goes once there is something to show
   // (or shortly after React has mounted so a slow server check does not look like a hung bundle).
-  useEffect(() => { if (ready || authed) hideBoot() }, [ready, authed])
   useEffect(() => {
-    const t = setTimeout(hideBoot, 1500)
+    if (ready || authed || !user) {
+      hideBoot()
+      handOverFromLaunchScreen()
+    }
+  }, [ready, authed, user])
+  useEffect(() => {
+    const t = setTimeout(() => {
+      hideBoot()
+      handOverFromLaunchScreen()
+    }, 1500)
     return () => clearTimeout(t)
   }, [])
-  if (!ready && !authed) return (
-    <div id="app">
-      <div style={{ paddingTop: '44vh', display: 'flex', justifyContent: 'center' }}>
-        <BrandMark height={28} />
-      </div>
-    </div>
-  )
+  if (!DEMO && systemSite.maintenanceMode) {
+    return <MaintenanceScreen
+      appName={publicSite.brand?.appName || 'GymOn'}
+      message={systemSite.maintenanceMessage || t('We are making a few improvements. Please check back soon.')}
+      onRefresh={() => window.location.reload()}
+    />
+  }
 
-  const view = l => (!authed ? <Login /> : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
+  const nativeLogin = androidLogin && !offlineBuild()
+  const view = l => (needsMobileOnboarding && !nativeLogin ? <MobileOnboarding /> : (!user && l.pathname === '/login') || !authed ? <Login native={nativeLogin} /> : permSteps ? <PermissionSteps /> : (
     <Routes location={l}>
+      {nativeLogin && <Route path="/" element={<Home />} />}
       <Route path="/home" element={<Home />} />
       {/* A module switched off (Settings → Modules, lib/modules.js) takes its screens with it: the
           route falls through to the catch-all redirect below. The data stays where it is. */}
@@ -426,6 +500,8 @@ function Shell() {
       <Route path="/assistants" element={<Assistants />} />
       <Route path="/settings" element={<SettingsRoute />} />
       <Route path="/settings/:page" element={<SettingsRoute />} />
+      <Route path="/subscription" element={<SettingsRoute page="subscription" />} />
+      <Route path="/checkout/:planId" element={<PaymentCheckout />} />
       {/* The Coach screens gate themselves on the instance config; the routes exist whenever the
           AI Coach module is on, so a deep link from a notification lands somewhere sane rather
           than on the catch-all. With the module off, Home is the sane place. */}
@@ -455,7 +531,7 @@ function Shell() {
       {/* Outside #app: the view's fade-in animates a transform, and a fixed element inside it
           would ride along with the page for the length of it. Decides for itself when to show —
           including on the sign-in screen, when the server has just ended the session. */}
-      <SyncBanner />
+      {!(isGuest && !guestEntryConfirmed) && loc.pathname !== '/login' && <SyncBanner />}
       {!noTabs && <TabBar onStart={startOrPreview} onPick={startPickerSheet} />}
       {!noTabs && authed && <ScrollTopButton off={loc.pathname === '/workout'} path={loc.pathname} />}
       <RestTimer />

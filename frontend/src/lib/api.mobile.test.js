@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./mobile.js', () => ({ MOBILE: true }))
 
-import { api, beacon, setRemoteAuth } from './api.js'
+import { api, appRouteUrl, beacon, setRemoteAuth } from './api.js'
 
 afterEach(() => { vi.unstubAllGlobals(); setRemoteAuth('', null) })
 
@@ -28,6 +28,11 @@ describe('api() on the phone build', () => {
     await expect(api('/api/data/rev')).resolves.toEqual({ rev: 3 })
     expect(fetch.mock.calls[0][0]).toBe('https://gym.example.com/api/data/rev')
     expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer TOKEN')
+  })
+
+  it('builds hosted checkout return URLs against the paired GymOn server, not capacitor://localhost', () => {
+    setRemoteAuth('https://gym.example.com', 'TOKEN')
+    expect(appRouteUrl('/checkout/weekly')).toBe('https://gym.example.com/#/checkout/weekly')
   })
 })
 

@@ -3,6 +3,14 @@ import { t } from './i18n-core.js'
 import { MOBILE } from './mobile.js'
 import { appBase } from './app-base.js'
 import { nativeFetch, inAndroidApp } from './capacitor-fetch.js'
+import {
+  embeddedAndroidFetch,
+  isEmbeddedAuthHeaders,
+  isEmbeddedFallbackUrl,
+  isEmbeddedToken,
+  isLoopbackApiUrl,
+  setActiveEmbeddedSession,
+} from './android-embedded-server.js'
 
 export const IS_APPLE = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)
 export const IS_ANDROID = /Android/.test(navigator.userAgent)
@@ -21,7 +29,19 @@ export const webauthnOK = () => typeof window.PublicKeyCredential !== 'undefined
 // same-origin cookies, so remoteBase/remoteToken stay empty and api() behaves exactly as before.
 let remoteBase = ''
 let remoteToken = null
-export function setRemoteAuth(base, token) { remoteBase = base || ''; remoteToken = token || null }
+export function setRemoteAuth(base, token) {
+  remoteBase = base || ''
+  remoteToken = token || null
+  setActiveEmbeddedSession(remoteToken)
+}
+export function appRouteUrl(route) {
+  const base = remoteBase ? new URL(remoteBase) : new URL(appBase(), window.location.origin)
+  base.search = ''
+  base.hash = ''
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  const target = String(route || '/')
+  return new URL(`#${target.startsWith('/') ? target : `/${target}`}`, base).toString()
+}
 // A Cloudflare Access service token (lib/cf-access.js): sent only to the origin it was entered
 // for, never on a same-origin request, where the browser's own Access session cookie already
 // does the job, and never to a server that merely happens to be paired or typed in.
@@ -102,16 +122,33 @@ async function request(url, init, ms) {
 // any kind, or an abort, stands.
 const viaNative = new Set()
 export const _viaNativeForTests = viaNative
+const viaEmbedded = new Set()
+export const _viaEmbeddedForTests = viaEmbedded
 async function transport(url, opts) {
   const { gzip, ...init } = opts || {}
+  if (isEmbeddedAuthHeaders(init?.headers) || (isEmbeddedToken(remoteToken) && isLoopbackApiUrl(url))) {
+    return embeddedAndroidFetch(url, init)
+  }
   const origin = /^https?:\/\//i.test(url) ? originOf(url) : ''
+  if (origin && viaEmbedded.has(origin) && isEmbeddedFallbackUrl(url)) {
+    return embeddedAndroidFetch(url, init)
+  }
   if (origin && viaNative.has(origin)) return nativeFetch(url, init)
   try {
     return await fetch(url, gzip ? await gzipInit(init) : init)
   } catch (e) {
     if (!origin || e?.name === 'AbortError' || init?.signal?.aborted || !(await inAndroidApp())) throw e
     let r
-    try { r = await nativeFetch(url, init) } catch { throw e }   // unreachable both ways: the WebView's error explains it
+    try {
+      r = await nativeFetch(url, init)
+      if (!r || !r.status) throw new Error('unreachable')
+    } catch {
+      if (isEmbeddedFallbackUrl(url)) {
+        viaEmbedded.add(origin)
+        return embeddedAndroidFetch(url, init)
+      }
+      throw e   // unreachable both ways: the WebView's error explains it
+    }
     viaNative.add(origin)
     return r
   }
@@ -148,6 +185,9 @@ async function exchange(url, init) {
   let parsed = true
   try { data = await r.json() } catch { parsed = false }
   const body = parsed && data && typeof data === 'object' ? data : null
+  if (body?.code === 'maintenance' && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('gymon:maintenance', { detail: { message: body.error || '' } }))
+  }
   // Cloudflare Access at the edge, not openGym, said no (#1529): it was shown as a plain server
   // error, or as "not openGym" for its login page. Its own words say what to look at.
   if (cfAccessRefusal(r, body)) throw failure(t('Cloudflare Access refused the request'), 'cf-access', r.status)
@@ -426,6 +466,49 @@ export async function oidcRedeem(serverBase, code, verifier) {
   return data
 }
 
+// Mobile password sign-in and sign-up (bearer token in body, no cookie).
+async function mobilePasswordPost(serverBase, path, body, probeMs) {
+  let data
+  try {
+    data = await request(serverBase + path, {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, accessFor(serverBase)),
+      body: JSON.stringify(body)
+    }, TIMEOUT_GET_MS)
+  } catch (e) {
+    if (e && (e.status != null || e.code)) throw e
+    throw await whyUnreachable(serverBase, probeMs)
+  }
+  if (!data.token || !data.user) throw failure(t('The server answered with something other than GymOn data.'), 'bad-response', 200)
+  return data
+}
+
+export async function mobilePasswordLogin(serverBase, name, password, { probeMs = PROBE_MS } = {}) {
+  return mobilePasswordPost(serverBase, '/api/mobile/login/password', { name, password }, probeMs)
+}
+
+export async function mobilePasswordRegister(serverBase, name, password, code, email, { probeMs = PROBE_MS } = {}) {
+  return mobilePasswordPost(
+    serverBase,
+    '/api/mobile/register/password',
+    { name, password, code: code || '', ...(email ? { email } : {}) },
+    probeMs
+  )
+}
+
+export async function mobileAuthPost(base, path, body, { probeMs = PROBE_MS } = {}) {
+  try {
+    return await request(base + path, {
+      method: 'POST', credentials: 'omit',
+      headers: { ...accessFor(base), 'Content-Type': 'application/json', 'X-GymOn-Session': 'bearer' },
+      body: JSON.stringify(body),
+    }, TIMEOUT_GET_MS)
+  } catch (e) {
+    if (e && (e.status != null || e.code)) throw e
+    throw await whyUnreachable(base, probeMs)
+  }
+}
+
 // What a server offers before this phone is connected to it (the provider button on the
 // connect sheet). null when it cannot be read: the pairing code still works then.
 export async function serverConfig(serverBase) {
@@ -481,15 +564,34 @@ export function passkeyError(e, fallback) {
 }
 export async function passkeyRegister(name, code) {
   const { cid, options } = await api('/api/register/options', { method: 'POST', body: JSON.stringify({ name, code: code || '' }) })
-  const cred = await navigator.credentials.create({ publicKey: toCreationOptions(options) })
-  const res = await api('/api/register/verify', { method: 'POST', body: JSON.stringify({ cid, credential: credToJSON(cred) }) })
+  const credential = await createPasskey(options)
+  const res = await api('/api/register/verify', { method: 'POST', body: JSON.stringify({ cid, credential }) })
   return res.user
 }
 // One passkey ceremony, not yet sent anywhere: /api/login/verify turns it into a sign-in, and
 // the account routes take it as proof that the owner is here (#118, #95). `signal` calls the
 // prompt off — a sheet that asked for it and was closed meanwhile (components/PasswordAuth.jsx,
 // ProveOwner) — which then rejects with an AbortError.
+let nativePasskeyPlugin
+async function nativeAndroidPasskey(options, create) {
+  if (!(await inAndroidApp())) return null
+  try {
+    if (!nativePasskeyPlugin) {
+      const { registerPlugin } = await import('@capacitor/core')
+      nativePasskeyPlugin = registerPlugin('GymPasskey')
+    }
+    const { json } = await nativePasskeyPlugin.prompt({ options, create })
+    return JSON.parse(json)
+  } catch (e) {
+    if (e?.code === 'cancelled') throw new DOMException('', 'NotAllowedError')
+    if (e?.code === 'invalid-state') throw new DOMException(e.message || '', 'InvalidStateError')
+    throw e
+  }
+}
+
 export async function assertPasskey(options, { signal } = {}) {
+  const nativeCred = await nativeAndroidPasskey(options, false)
+  if (nativeCred) return nativeCred
   const cred = await navigator.credentials.get({
     publicKey: toRequestOptions(JSON.parse(JSON.stringify(options))),
     ...(signal ? { signal } : {})
@@ -510,6 +612,8 @@ export async function passkeyLogin() {
 // They are copied first — the conversion writes buffers into them, and a prompt dismissed by
 // mistake is tried again with the same ones.
 export async function createPasskey(options) {
+  const nativeCred = await nativeAndroidPasskey(options, true)
+  if (nativeCred) return nativeCred
   const cred = await navigator.credentials.create({ publicKey: toCreationOptions(JSON.parse(JSON.stringify(options))) })
   return credToJSON(cred)
 }

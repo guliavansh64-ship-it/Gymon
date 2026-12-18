@@ -1,6 +1,4 @@
 // @vitest-environment happy-dom
-// Settings → Look & Home → Seasonal themes (v1.4.3): Halloween's Auto / On / Off, its opt-in
-// colours, and the line under it that says when it is back.
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -75,55 +73,57 @@ afterEach(() => {
 
 const mount = (page = 'themes') => act(() => root.render(<Settings page={page} />))
 const rowOf = title => [...host.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === title)
-const pressed = () => [...rowOf('Halloween').querySelectorAll('.seg button')].find(b => b.getAttribute('aria-pressed') === 'true')?.textContent
-const press = label => act(() => { [...rowOf('Halloween').querySelectorAll('.seg button')].find(b => b.textContent === label).click() })
 const footer = () => host.querySelector('.sect-f')?.textContent
 const at = (y, m, d) => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(y, m - 1, d, 12)) }
 afterEach(() => vi.useRealTimers())
 
 describe('Seasonal themes', () => {
-  it('Look & Home opens the page, and names the theme that shows right now', () => {
+  it('Look & Home opens Seasonal themes and hides GymonLogoPicker and AppIconRow when branding is locked', () => {
     at(2026, 10, 25)
     mount('look')
     expect(rowOf('Seasonal themes').querySelector('.lrow-v').textContent).toBe('Halloween')
-    act(() => root.unmount()); root = createRoot(host)
+    expect(host.querySelector('.gymon-logo-head')).toBeNull()
+    expect(host.querySelector('.app-icon-row')).toBeNull()
+
+    mocks.S.modules = { seasonal: false }
+    mount('look')
+    expect(rowOf('Seasonal themes')).toBeUndefined()
+    expect(host.querySelector('.gymon-logo-head')).toBeNull()
+
+    mocks.S.modules = {}
     at(2026, 11, 2)
     mount('look')
     expect(rowOf('Seasonal themes').querySelector('.lrow-v')).toBeNull()
   })
 
-  it('reads as Auto when never chosen, in season says what it brings', () => {
+  it('AccentSwatches disables logoColors when the user picks a preset accent', () => {
+    mocks.S.seasonal = { logoColors: true }
+    mount('look')
+    const blueSwatch = host.querySelector('.swatch[aria-label="Blue"]')
+    expect(blueSwatch).not.toBeNull()
+    act(() => blueSwatch.click())
+    expect(mocks.S.accent).toBe('sky')
+    expect(mocks.S.seasonal.logoColors).toBe(false)
+  })
+
+  it('shows read-only Active status in season with no Auto/On/Off or color switches when locked', () => {
     at(2026, 10, 25)
     mount()
-    expect(pressed()).toBe('Auto')
+    const hRow = rowOf('Halloween')
+    expect(hRow.querySelector('.seg')).toBeNull()
+    expect(hRow.querySelector('.lrow-v').textContent).toBe('Active')
+    expect(rowOf('Spooky colors')).toBeUndefined()
+    expect(host.querySelector('.gymon-logo-head')).toBeNull()
     expect(footer()).toMatch(/^Spiders, bats and one shy pumpkin/)
   })
 
-  it('out of season, Auto says it is back next October', () => {
+  it('out of season, shows Automatic and says it is back next October', () => {
     at(2027, 3, 14)
     mount()
+    const hRow = rowOf('Halloween')
+    expect(hRow.querySelector('.seg')).toBeNull()
+    expect(hRow.querySelector('.lrow-v').textContent).toBe('Automatic')
     expect(footer()).toBe('Back next October. The spiders are on holiday.')
-  })
-
-  it('On and Off are stored with the profile, beside the colours', () => {
-    at(2026, 10, 25)
-    mocks.S.seasonal = { halloweenColors: true }
-    mount()
-    press('Off')
-    expect(mocks.S.seasonal).toEqual({ halloween: 'off', halloweenColors: true })
-    mount()
-    expect(pressed()).toBe('Off')
-    expect(footer()).toBe('Off, even in season. Fair enough.')
-    press('On')
-    expect(mocks.S.seasonal.halloween).toBe('on')
-  })
-
-  it('Spooky colors is off until switched on', () => {
-    mount()
-    const sw = rowOf('Spooky colors').querySelector('[role="switch"]')
-    expect(sw.getAttribute('aria-checked')).toBe('false')
-    act(() => sw.click())
-    expect(mocks.S.seasonal).toEqual({ halloweenColors: true })
   })
 
   it('Also during workouts is on until switched off, and then stored', () => {

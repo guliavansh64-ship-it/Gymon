@@ -3,9 +3,13 @@
 //
 // This file is all the main bundle carries of them: the list, the date windows and the choice.
 // The art, its CSS and its timers live in seasonal/<id>.jsx, fetched only while a theme is on
-// (components/Seasonal.jsx), so a profile with themes off, or a day out of season, pays nothing.
+// (components/Seasonal.jsx), so a profile with the seasonal module off, or a day out of season,
+// pays nothing.
 //
-// The choice is a Look setting like Theme and Accent color, so it syncs with the profile:
+// The theme and its logo follow the calendar (lib/gymon-logos.js, LOGO_BRAND_LOCKED): the
+// per-theme 'auto' | 'on' | 'off' choices and the colour opt-ins below are only read if that lock
+// is removed. What remains a setting is comfort, per theme: the workout decorations and the snow
+// globe. Older profiles may still carry the retired keys, which is why they are documented here:
 // S.seasonal = { halloween: 'auto' | 'on' | 'off', halloweenColors: true, halloweenWorkout: false,
 //               christmas: 'auto', christmasColors: false, christmasWorkout: true, christmasShake: true }.
 // Absent reads as Auto, without the colours, and with the workout screen decorated.
@@ -25,6 +29,7 @@
    walks every way in). */
 import { isOn } from './modules.js'
 import { seasonNow } from './season-clock.js'
+import { LOGO_BRAND_LOCKED } from './gymon-logos.js'
 
 export const THEMES = [
   {
@@ -77,15 +82,17 @@ export function seasonChoice(S, id) {
   return CHOICES.includes(v) ? v : 'auto'
 }
 
-/** Whether the theme shows now: On always, Off never, Auto inside its window. Never while the theme is hidden. */
+/** Whether the theme shows now: calendar-only when locked; otherwise Auto/On/Off. Never while hidden. */
 export function themeOn(S, id, now = seasonNow()) {
   if (!available(id, now)) return false
+  if (LOGO_BRAND_LOCKED) return inSeason(id, now)
   const c = seasonChoice(S, id)
   return c === 'on' || (c === 'auto' && inSeason(id, now))
 }
 
 /** The theme showing now, or null. The first in the list wins if two ever overlap. */
 export function activeSeason(S, now = seasonNow()) {
+  if (LOGO_BRAND_LOCKED) return THEMES.find(th => themeOn(S, th.id, now))?.id || null
   // Settings → Modules: Seasonal themes off is no theme at all, whatever each one is set to.
   if (!isOn(S, 'seasonal')) return null
   return THEMES.find(th => themeOn(S, th.id, now))?.id || null
@@ -93,6 +100,7 @@ export function activeSeason(S, now = seasonNow()) {
 
 /** The accent a showing theme puts on instead of the user's own, when its colours are chosen. */
 export function seasonAccent(S, now = seasonNow()) {
+  if (LOGO_BRAND_LOCKED) return null
   const id = activeSeason(S, now)
   const th = id && byId(id)
   return th?.colors && S?.seasonal?.[id + 'Colors'] === true ? th.colors : null

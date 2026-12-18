@@ -101,9 +101,10 @@ describe('the root', () => {
     expect(host.querySelector('.sp-acct .lrow-t').textContent).toBe('Guest')
     expect(host.querySelector('.sp-acct .lrow-s').textContent).toBe('Your data lives on this device. Sign in to sync.')
     // a guest in a browser has no reminders (no push server) and no Coach page (the server's Coach)
-    // #1105: what you change each week, then what you set once, then connections (option C)
-    expect(titles()).toEqual(['Guest', 'Workout', 'Timer alerts', 'Plan & schedule', 'Units & language', 'Equipment', 'Look & Home', 'Modules', 'Integrations', 'Use your subscription', 'Data & backup', 'About & updates'])
+    // #1105: Subscription at top, then what you change each week, then what you set once, then connections
+    expect(titles()).toEqual(['Guest', 'Subscription', 'Workout', 'Timer alerts', 'Plan & schedule', 'Units & language', 'Equipment', 'Look & Home', 'Modules', 'Integrations', 'Use your subscription', 'Data & backup', 'About & updates'])
     expect([...host.querySelectorAll('.sect-t')].map(h => h.textContent)).toEqual(['Training', 'Set once', 'Connections'])
+    expect(rowTitled('Subscription').querySelector('.lrow-v').textContent).toBe('Free')
     expect(rowTitled('Workout').querySelector('.lrow-v').textContent).toBe('1:30 rest · Cards')
     expect(rowTitled('Timer alerts').querySelector('.lrow-v').textContent).toBe('Sound · Vibrate')
     expect(rowTitled('Plan & schedule').querySelector('.lrow-v').textContent).toMatch(/^Fixed Week · Mon/)
@@ -190,10 +191,11 @@ describe('the root', () => {
   it('a row opens its page; the Coach row opens the phone Coach setup; the card opens Account', () => {
     mocks.MOBILE = true
     mount()
+    act(() => rowTitled('Subscription').click())
     act(() => rowTitled('Timer alerts').click())
     act(() => rowTitled('AI Coach').click())
     act(() => host.querySelector('.sp-acct').click())
-    expect(mocks.navs).toEqual([['/settings/alerts'], ['/coach/setup'], ['/settings/account']])
+    expect(mocks.navs).toEqual([['/settings/subscription'], ['/settings/alerts'], ['/coach/setup'], ['/settings/account']])
   })
 
   it('in a hosted app, the Coach row never links users to an admin dashboard (admins use the standalone Admin portal)', () => {
@@ -712,5 +714,25 @@ describe('the equipment page with two gyms', () => {
     expect(mocks.S.equipProfiles[0].plates).toEqual(homePlates)
     expect(mocks.toast).toHaveBeenCalledWith('Using Big gym equipment')
     act(() => r.unmount()); h.remove()
+  })
+})
+
+describe('subscription and contacts visibility', () => {
+  it('shows subscription and contacts for guests and signed-in users except demo/offline, and exposes Subscription on root', () => {
+    expect(ROOT_GROUPS[0].ids).toEqual(['subscription'])
+    expect(pageTrail('subscription', s => s)).toBe('Subscription')
+    expect(onRoot('subscription', { user: null, demo: false, offline: false })).toBe(true)
+    expect(onRoot('subscription', { user: { id: 'u1' }, demo: true, offline: false })).toBe(false)
+    expect(onRoot('subscription', { user: { id: 'u1' }, demo: false, offline: true })).toBe(false)
+    expect(pageVisible('subscription', { user: null, demo: false, offline: false })).toBe(true)
+    expect(pageVisible('subscription', { user: { id: 'u1' }, demo: false, offline: false })).toBe(true)
+    expect(pageVisible('subscription', { user: { id: 'u1' }, demo: true, offline: false })).toBe(false)
+    expect(pageVisible('subscription', { user: { id: 'u1' }, demo: false, offline: true })).toBe(false)
+    expect(pageVisible('contacts', { user: null, demo: false, offline: false })).toBe(true)
+    expect(pageVisible('contacts', { user: { id: 'u1' }, demo: false, offline: false })).toBe(true)
+    expect(pageVisible('contacts', { user: { id: 'u1' }, demo: true, offline: false })).toBe(false)
+    expect(pageVisible('contacts', { user: { id: 'u1' }, demo: false, offline: true })).toBe(false)
+    const subHit = searchSettings('subscription', guestWeb, s => s).find(h => h.page === 'subscription')
+    expect(subHit).toMatchObject({ title: 'Subscription', trail: 'Settings', isPage: true })
   })
 })

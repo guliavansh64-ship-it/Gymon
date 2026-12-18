@@ -24,6 +24,7 @@ import NewExDefaultsSheet, { newExLine } from '../components/NewExDefaultsSheet.
 import WarmupRampSheet, { rampLine } from '../components/WarmupRampSheet.jsx'
 import { languageOptions } from '../components/LanguageChip.jsx'
 import GymonLogoPicker from '../components/GymonLogoPicker.jsx'
+import { LOGO_BRAND_LOCKED } from '../lib/gymon-logos.js'
 import { figureOf } from '../lib/exercises.js'
 import { unlock, chime, playOnSilentSupported, vibrateSupported, appleTouchDevice } from '../lib/sound.js'
 import { REST_SOUND_IDS, restSoundOf } from '../lib/rest-sounds.js'
@@ -84,6 +85,8 @@ import BackupFolderRow, { useBackupFolder, autoBackupSubtitle } from '../compone
 import AppIconRow from '../components/AppIconRow.jsx'
 import { AnimationQualityRow } from '../components/Animations.jsx'
 import { ServerSyncSection, KeptChangesRows, leaveServer, connectServer, passkeySignIn } from '../components/ServerSync.jsx'
+import { isEmbeddedSession } from '../lib/android-embedded-server.js'
+import { androidLogin } from '../lib/android-auth.js'
 import { passwordOn, PasswordRow, openPasswordSignIn, openPasswordRegister } from '../components/PasswordAuth.jsx'
 import { usePasskeys, PasskeysRow, DeviceLinkRow, openDeviceLinkRedeem, PairSheet } from '../components/Passkeys.jsx'
 import { OidcRow } from '../components/OidcAccount.jsx'
@@ -128,6 +131,7 @@ import { offlineBuild } from '../lib/build-caps.js'
 import NetworkLogPage, { NetworkLogRow } from './NetworkLog.jsx'
 import ContactsSettings from './ContactsSettings.jsx'
 import SubscriptionSettings from './SubscriptionSettings.jsx'
+import { readLocalSubscription } from '../lib/local-account.js'
 import ReminderSounds from '../components/ReminderSounds.jsx'
 import DisplayRows from '../components/DisplayRows.jsx'
 
@@ -145,8 +149,9 @@ let lastQuery = { q: '', key: null }
 
 // The route: /settings and /settings/<page>. An unknown page, or one this device does not have
 // (the Coach page off the phone app), goes back to the root.
-export function SettingsRoute() {
-  const { page } = useParams()
+export function SettingsRoute({ page: pageProp = null, fixedPage = null } = {}) {
+  const { page: routePage } = useParams()
+  const page = pageProp ?? fixedPage ?? routePage
   const loc = useLocation()
   // `ios` now, not after an async platform check: the Apple Watch page is iPhone only, and a route
   // that did not know yet sent every visit to it straight back to the root.
@@ -156,13 +161,21 @@ export function SettingsRoute() {
   const trainers = useStore(s => !!s.config?.trainers?.on)
   const apiTokens = useStore(s => !!s.config?.api_tokens)
   const ctx = { user: useStore(s => s.user), mobile: MOBILE, offline: offlineBuild(), demo: DEMO, trainers, apiTokens, ios: MOBILE && platformNow() !== 'android', android: MOBILE && platformNow() !== 'ios', mod: id => isOn({ modules, checkIn }, id) }
-  if (page && (!PAGES[page] || !pageVisible(PAGES[page].parent || page, ctx) || !pageVisible(page, ctx))) return <Navigate to="/settings" replace />
+  const contactsAllowed = page === 'contacts' && !DEMO && !offlineBuild()
+  if (page && !contactsAllowed && (!PAGES[page] || !pageVisible(PAGES[page].parent || page, ctx) || !pageVisible(page, ctx))) return <Navigate to="/settings" replace />
   if (page === 'coach') return <Navigate to="/coach/setup" replace />
   return <Settings key={page || 'root'} page={page || null} find={loc.state?.find || null} via={loc.state?.via || null} entryKey={loc.key} />
 }
 
 // The tutorials' rows in About & updates.
 const TUTORIAL_ICON = { plan: 'calendar', custom: 'plusCircle', edit: 'pencil', backup: 'folder' }
+
+const SUB_PLAN_LABELS = {
+  weekly: () => t('Weekly'),
+  monthly: () => t('Monthly'),
+  'six-months': () => t('6 Months'),
+  yearly: () => t('Yearly'),
+}
 
 // "Mon" / "Sun" in the app's language, for the Plan & schedule row's preview.
 const shortWeekday = day => {
@@ -183,11 +196,13 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   const nav = useNavigate()
   const S = useStore(s => s.S)
   const user = useStore(s => s.user)
+  const guest = useStore(s => !!s.isGuest?.())
   const sync = useStore(s => s.sync)
   const coachLocal = useStore(s => s.coachLocal)
   // Name-and-password sign-in, where the instance offers it (#118).
   const config = useStore(s => s.config)
-  const pwOn = passwordOn(config)
+  const embedded = MOBILE && isEmbeddedSession()
+  const pwOn = passwordOn(config) || !webauthnOK() || embedded
   // The server's community library (views/Community.jsx), where it has one and the module is on.
   const community = useStore(st => libraryOn(st.config, st.user) && isOn(st.S, 'community'))
   // What the app is showing, which for a profile that never picked a language is worked out on
@@ -199,7 +214,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   const passkeys = usePasskeys(!!user && !DEMO && (page === 'account'))
   const [credsV, setCredsV] = useState(0)
   const credsChanged = () => { passkeys.load(); setCredsV(v => v + 1) }
-  const { update, importConflict, importBackup, setUnit, resetEverything: resetAll, setUser, pullState, pushState, resetDemo } = useStore()
+  const { update, importConflict, importBackup, setUnit, resetEverything: resetAll, setUser, setGuest, pullState, pushState, resetDemo } = useStore()
   const toast = useUI(s => s.toast)
   const fileRef = useRef(null)
   const importRef = useRef(null)
@@ -441,7 +456,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   const kept = t('The changes your server has not seen are kept on this device, and added back when it connects as this account again.')
   // A workout running here is kept aside by the sign-out (useStore stashActive): the confirm says so.
   const running = () => S.active ? ' ' + t('You have a workout running. It waits on this device until you’re back on this account.') : ''
-  const leave = (kind, after) => leaveServer(kind, { exportBackup: doExport, exportBackupZip: doExportZip, done: r => { nav('/home'); if (r.stashed) toast(kept); else if (after) toast(after) } })
+  const leave = (kind, after) => leaveServer(kind, { exportBackup: doExport, exportBackupZip: doExportZip, done: r => { nav(kind === 'signout' || kind === 'everywhere' ? '/login' : '/home', kind === 'signout' || kind === 'everywhere' ? { replace: true } : undefined); if (r.stashed) toast(kept); else if (after) toast(after) } })
   const disconnect = () => confirmSheet({
     title: t('Disconnect from your server?'),
     message: t('This phone switches back to local-only and its copy of your account is removed. First it checks that your server has every change. If not, you choose what happens to them.') + running(),
@@ -509,6 +524,14 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   const themeLabel = { dark: t('Dark'), light: t('Light'), system: t('System') }[S.theme || 'dark'] || t('Dark')
   // The value a root row shows, so most questions are answered without opening the page.
   const preview = {
+    subscription: () => {
+      if (!user) {
+        const sub = readLocalSubscription()?.current
+        if (!sub) return t('Free')
+        return SUB_PLAN_LABELS[sub.planId]?.() || sub.planName || t('Active')
+      }
+      return ''
+    },
     workout: () => (S.restSec > 0 ? t('{0} rest', fmtRest(S.restSec)) : t('No rest timer')) + ' · ' + layoutLabel,
     alerts: () => [S.sound ? t('Sound') : null, canVibrate && S.vibrate !== false ? t('Vibrate') : null, S.timerFlash ? t('Flash') : null].filter(Boolean).join(' · ') || t('Silent'),
     reminders: () => (S.reminder?.on ? (S.reminder.time || DEF.reminder?.time || '') : t('Off')),
@@ -517,7 +540,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     equipment: () => (S.equipFilterOn && activeProfile ? activeProfile.name : activeEquipment(S)?.name || t('Everything')),
     look: () => themeLabel + ' · ' + accentLabel(S),
     modules: () => { const p = presetOf(S); return p === 'custom' ? t('Custom') : presetCopy()[p][0] },
-    coach: () => (coachLocal?.mode === 'server' ? t('Your server') : coachLocal?.mode === 'byok' ? t('Your API key') : t('Off')),
+    coach: () => (coachLocal?.mode === 'server' ? t('Your server') : coachLocal?.mode === 'byok' ? t('Your API key') : coachLocal?.mode === 'builtin' ? t('Built-in Free') : t('Off')),
     data: () => '',
     integrations: () => '',
     about: () => 'v' + __APP_VERSION__,
@@ -1150,7 +1173,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
         {/* Motion and text size (lib/display-prefs.js): this device only, like the app icon. */}
         <DisplayRows />
         {/* The home-screen icon: the phone's own, not synced; in the phone app only. */}
-        {MOBILE && platformNow() && <AppIconRow prizes={S.prizes} />}
+        {!LOGO_BRAND_LOCKED && MOBILE && platformNow() && <AppIconRow prizes={S.prizes} />}
         {/* How the muscle map is drawn. The exercise drawings follow it until they are set below. */}
         <Row icon="figureStrength" iconTint="var(--teal)" title={t('Body diagram')}>
           <Segmented
@@ -1174,13 +1197,13 @@ export default function Settings({ page = null, find = null, via = null, entryKe
         </Row>
       </Section>
       {/* Halloween and whatever comes after it (lib/seasonal.js), on a page of their own. */}
-      {on('seasonal') && <>
+      {on('seasonal') && (
         <Section>
           <Row icon="pumpkin" iconTint="var(--orange)" title={t('Seasonal themes')} subtitle={t('Little extras for the time of year.')}
             value={activeSeasonTitle(S)} accessory="chevron" onClick={() => open('themes')} />
         </Section>
-        <GymonLogoPicker S={S} update={update} compact onOpenAll={() => open('themes')} />
-      </>}
+      )}
+      {!LOGO_BRAND_LOCKED && <GymonLogoPicker S={S} update={update} compact onOpenAll={on('seasonal') ? () => open('themes') : null} />}
       <Section title={t('On Home')}>
         {/* The gym check-in's own switch moved to Settings → Modules (1.4.4, lib/modules.js). */}
         {/* NFC stickers (components/Nfc.jsx): only where the phone or the browser can write one. */}
@@ -1238,19 +1261,23 @@ export default function Settings({ page = null, find = null, via = null, entryKe
       {shownThemes().map(th => {
         const choice = seasonChoice(S, th.id)
         const set = (k, v) => update(s => { s.seasonal = { ...(s.seasonal || {}), [k]: v } })
-        const note = choice === 'off' ? t('Off, even in season. Fair enough.')
+        const note = LOGO_BRAND_LOCKED
+          ? (inSeason(th) ? t(th.during) : t(th.back))
+          : choice === 'off' ? t('Off, even in season. Fair enough.')
           : th.hidden ? t(th.during)
           : choice === 'on' ? t('On all year round. Bold choice.')
           : inSeason(th) ? t(th.during) : t(th.back)
         return <Section key={th.id} footer={note}>
-          <Row icon={th.icon} iconTint={th.tint} title={t(th.title)}>
-            {th.hidden
-              ? <Switch aria-label={t(th.title)} checked={choice !== 'off'} onChange={v => set(th.id, v ? 'auto' : 'off')} />
-              : <Segmented className="seg-inline"
-                options={[{ value: 'auto', label: t('Auto') }, { value: 'on', label: t('On') }, { value: 'off', label: t('Off') }]}
-                value={choice} onChange={v => set(th.id, v)} />}
-          </Row>
-          {th.colors && <Row icon="palette" iconTint="var(--purple)" title={t(th.colorsTitle)} subtitle={t(th.colorsNote)}>
+          {LOGO_BRAND_LOCKED
+            ? <Row icon={th.icon} iconTint={th.tint} title={t(th.title)} value={inSeason(th) ? t('Active') : t('Automatic')} />
+            : <Row icon={th.icon} iconTint={th.tint} title={t(th.title)}>
+              {th.hidden
+                ? <Switch aria-label={t(th.title)} checked={choice !== 'off'} onChange={v => set(th.id, v ? 'auto' : 'off')} />
+                : <Segmented className="seg-inline"
+                  options={[{ value: 'auto', label: t('Auto') }, { value: 'on', label: t('On') }, { value: 'off', label: t('Off') }]}
+                  value={choice} onChange={v => set(th.id, v)} />}
+            </Row>}
+          {!LOGO_BRAND_LOCKED && th.colors && <Row icon="palette" iconTint="var(--purple)" title={t(th.colorsTitle)} subtitle={t(th.colorsNote)}>
             <Switch aria-label={t(th.colorsTitle)} checked={S.seasonal?.[th.id + 'Colors'] === true}
               onChange={v => set(th.id + 'Colors', v)} />
           </Row>}
@@ -1274,11 +1301,11 @@ export default function Settings({ page = null, find = null, via = null, entryKe
           onClick={() => openSeasonal('christmas', 'advent')} />
       </Section>}
       {/* While a theme with its own icon shows, a way to it in Look & Home (it is there all year). */}
-      {MOBILE && platformNow() && seasonWithIcon(S) && <Section>
+      {!LOGO_BRAND_LOCKED && MOBILE && platformNow() && seasonWithIcon(S) && <Section>
         <Row icon={seasonWithIcon(S).icon} iconTint={seasonWithIcon(S).tint} title={t(seasonWithIcon(S).appIconTitle)} accessory="chevron"
           onClick={() => nav('/settings/look', { state: { find: 'App icon' } })} />
       </Section>}
-      <GymonLogoPicker S={S} update={update} />
+      {!LOGO_BRAND_LOCKED && <GymonLogoPicker S={S} update={update} />}
     </>,
 
     data: () => <>
@@ -1383,22 +1410,34 @@ export default function Settings({ page = null, find = null, via = null, entryKe
       {/* The server: which one, which account, how that stands, "Sync now". A paired phone's
           Admin and Disconnect sit in the same block; a browser's account rows follow in their own. */}
       {user && !DEMO && <ServerSyncSection>
-        {MOBILE && <>
+        {MOBILE && (embedded ? <>
+          <PasskeysRow state={passkeys.st} changed={credsChanged} />
+          {pwOn && <PasswordRow version={credsV} />}
+          <AccountIdRow id={user.id} />
+          <Row icon="signOut" iconTint="var(--red)" title={t('Sign out')} danger onClick={signOutHere} />
+        </> : <>
           {community && <Row icon="globe" iconTint="var(--blue)" title={t('Community')} subtitle={t('What people on this server shared')} accessory="chevron" onClick={() => nav('/community')} />}
           {pageVisible('trainer', ctx) && <Row icon="personCircle" iconTint="var(--acc)" title={t('Trainer & gym')} subtitle={t('Who sees what of your training')} accessory="chevron" onClick={() => nav('/settings/trainer')} />}
           {pageVisible('trainer', ctx) && showsDashboard(config) && <Row icon="clipboard" iconTint="var(--orange)" title={t('Trainer dashboard')} subtitle={t('The people you train, and how they are doing')} accessory="chevron" onClick={() => nav('/trainer')} />}
+          {androidLogin && <PasskeysRow state={passkeys.st} changed={credsChanged} />}
+          {androidLogin && pwOn && <PasswordRow version={credsV} />}
+          {androidLogin && <OidcRow state={passkeys.st} changed={credsChanged} />}
           {/* A code to sign in on a computer (#551), behind the same proof as in a browser. */}
           <DeviceLinkRow state={passkeys.st} />
           <AccountIdRow id={user.id} />
           <Row icon="signOut" iconTint="var(--red)" title={t('Disconnect')} danger onClick={disconnect} />
-        </>}
+        </>)}
       </ServerSyncSection>}
 
       {/* account (demo and mobile builds have nothing to sign in to) */}
       {/* A local-only phone has no account to hand another device a code for (#551). */}
       {!(MOBILE && user) && <Section title={MOBILE ? t('Your data') : DEMO ? t('Demo') : t('Account')}
         footer={MOBILE ? (offline ? t('This is GymOn Offline: Android doesn’t even let it on the internet. Want sync? The normal GymOn app can do that, next to this one.') : t('Signing in on your computer too needs your own server. Connect this phone to it, and Add another device then gives the computer a code.')) : null}>
+        {guest && !DEMO && <Row icon="signOut" iconTint="var(--red)" title={t('Exit guest mode')} subtitle={t('Return to the sign-in screen. Your local data stays on this device.')}
+          danger onClick={() => { setGuest(false); nav('/login', { replace: true }) }} />}
         {MOBILE ? <>
+          {androidLogin && !offline && <Row icon="personCircle" iconTint="var(--blue)" title={t('Sign in')} subtitle={t('Sign in or create a profile with passkey or password.')} accessory="chevron"
+            onClick={() => nav('/login')} />}
           <Row icon="lock" iconTint="var(--acc)" title={t('All data stays on this phone')} subtitle={t('No account, no cloud. Back it up anytime in Data & backup.')} />
           {/* openGym Offline cannot reach a server at all (lib/build-caps.js). */}
           {!offline && <Row icon="cloud" iconTint="var(--indigo)" title={t('Connect to my server')} subtitle={t('Sync this device to your own self-hosted GymOn instead.')} accessory="chevron"
@@ -1440,12 +1479,12 @@ export default function Settings({ page = null, find = null, via = null, entryKe
           <KeptChangesRows />
         </>}
       </Section>}
-      {user && !DEMO && !offline && <Section title={t('Account')}>
+      {!DEMO && !offline && <Section title={t('Account')}>
         <Row icon={PAGES.contacts.icon} iconTint={PAGES.contacts.tint} title={t(PAGES.contacts.title)}
-          subtitle={t('Verify your contact details and choose transactional notification preferences.')}
+          subtitle={t('Save your Gmail address, phone number and notification preferences.')}
           accessory="chevron" onClick={() => nav('/settings/contacts')} />
         <Row icon={PAGES.subscription.icon} iconTint={PAGES.subscription.tint} title={t(PAGES.subscription.title)}
-          subtitle={t('Check trial eligibility, current access and plan information.')}
+          subtitle={t('Free plans, trial eligibility and subscription status.')}
           accessory="chevron" onClick={() => nav('/settings/subscription')} />
       </Section>}
       {/* Signed in or paired: the account can be deleted from here (App Store rule 5.1.1(v)). A
@@ -1476,7 +1515,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   }
 
   /* ---------------- the root ---------------- */
-  return <SettingsRoot ctx={ctx} preview={preview} open={open} user={user} sync={sync} entryKey={entryKey}
+  return <SettingsRoot ctx={ctx} preview={preview} open={open} user={user} sync={sync} embedded={embedded} entryKey={entryKey}
     home={() => nav('/home')} go={(hit) => {
       if (hit.page === 'coach') { nav('/coach/setup'); return }
       if (hit.route) { nav(hit.route); return }
@@ -1484,7 +1523,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     }} />
 }
 
-function SettingsRoot({ ctx, preview, open, user, sync, home, go, entryKey }) {
+function SettingsRoot({ ctx, preview, open, user, sync, embedded = false, home, go, entryKey }) {
   // The router's key for this history entry, taken once. From the router rather than
   // window.history: drawn under an edge swipe back the page is the entry before the current one.
   const [key] = useState(() => (entryKey && entryKey !== 'default' && entryKey !== 'back-preview' ? entryKey : window.history.state?.key || null))
@@ -1495,7 +1534,7 @@ function SettingsRoot({ ctx, preview, open, user, sync, home, go, entryKey }) {
   const acct = DEMO ? { title: t('Demo'), sub: t('Example data, only in this browser.') }
     : user ? {
       title: user.name || t('Account'),
-      sub: sync && sync.status && sync.status !== 'ok' ? t('Sync needs a look') : MOBILE ? t('Synced with your server') : t('Account, devices and sync'),
+      sub: sync && sync.status && sync.status !== 'ok' ? t('Sync needs a look') : MOBILE ? (embedded ? t('Account on this device') : t('Synced with your server')) : t('Account, devices and sync'),
     }
     : MOBILE ? { title: t('This phone'), sub: t('All data stays on this phone') }
     : { title: t('Guest'), sub: t('Your data lives on this device. Sign in to sync.') }
@@ -1900,7 +1939,7 @@ function AccentSwatches({ S, update }) {
   const pickPreset = k => {
     update(s => {
       s.accent = k
-      if (s.seasonal?.logoColors !== false) s.seasonal = { ...(s.seasonal || {}), logoColors: false }
+      s.seasonal = { ...(s.seasonal || {}), logoColors: false }
     })
     setRestAccent(k)
   }
@@ -1910,7 +1949,7 @@ function AccentSwatches({ S, update }) {
     update(s => {
       s.accent = CUSTOM
       s.accentCustom = c
-      if (s.seasonal?.logoColors !== false) s.seasonal = { ...(s.seasonal || {}), logoColors: false }
+      s.seasonal = { ...(s.seasonal || {}), logoColors: false }
     })
     setRestAccent(c)
   }

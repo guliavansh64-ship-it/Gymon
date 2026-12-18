@@ -16,6 +16,7 @@ import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, pas
 import { askAddDeviceData } from '../sheets.jsx'
 import { Row, Button } from './ui.jsx'
 import { MOBILE } from '../lib/mobile.js'
+import { androidLogin } from '../lib/android-auth.js'
 import { oidcOn, oidcLabel, startWebSignIn } from '../lib/oidc.js'
 
 // The server's floor (api/password.js MIN_LENGTH), checked here first so the common mistake is
@@ -88,7 +89,7 @@ const codeStyle = { letterSpacing: '.14em', fontWeight: 600, textAlign: 'center'
 /* Sign in with name (or the profile's sign-in e-mail) and password, or — one tap away — redeem a reset code from the admin, which
    sets a new password and signs in. `onPasskey`, when given, offers the passkey instead. The
    inputs carry the autocomplete names password managers look for, inside a real form. */
-export function PasswordSignInSheet({ close, onPasskey }) {
+export function PasswordSignInSheet({ close, onPasskey, auth }) {
   const [mode, setMode] = useState('signin')   // 'signin' | 'reset'
   const [name, setName] = useState('')
   const [pw, setPw] = useState('')
@@ -113,8 +114,13 @@ export function PasswordSignInSheet({ close, onPasskey }) {
       : null
     if (bad) { setErr(bad); return }
     setBusy(true); setErr(null)
-    try { await signedIn(reset ? await passwordResetRedeem(n, code.trim(), next) : await passwordLogin(n, pw), close) }
-    catch (e) { setErr(passwordError(e)) }
+    try {
+      if (auth) {
+        const session = reset ? await auth.passwordResetRedeem(n, code.trim(), next) : await auth.passwordLogin(n, pw)
+        await auth.complete(session, { onConnected: close })
+        toast(t('Welcome back, {0}', session.user.name))
+      } else await signedIn(reset ? await passwordResetRedeem(n, code.trim(), next) : await passwordLogin(n, pw), close)
+    } catch (e) { setErr(passwordError(e)) }
     finally { setBusy(false) }
   }
   return <>
@@ -147,17 +153,16 @@ export function PasswordSignInSheet({ close, onPasskey }) {
     <div style={{ height: 8 }} />
     <Button type="button" variant="ghost" className="dim" onClick={() => { setErr(null); setMode(reset ? 'signin' : 'reset') }}>
       {reset ? t('Sign in with password') : t('Have a reset code from your admin?')}</Button>
-    {onPasskey && !reset && webauthnOK() && <>
+    {onPasskey && !reset && (webauthnOK() || androidLogin) && <>
       <div style={{ height: 8 }} />
       <Button type="button" icon="fingerprint" onClick={() => { close(); onPasskey() }}>{t('Sign in with passkey')}</Button>
     </>}
   </>
 }
-export const openPasswordSignIn = onPasskey => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} />)
-
+export const openPasswordSignIn = (onPasskey, auth) => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} auth={auth} />)
 /* The password half of creating a profile. Name and invite code are the caller's state, so
    switching between passkey and password on the sign-up sheet keeps what was typed. */
-export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, setCode }) {
+export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, setCode, auth }) {
   const [email, setEmail] = useState('')
   const [pw, setPw] = useState('')
   const [again, setAgain] = useState('')
@@ -177,6 +182,12 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
     if (bad) { setErr(bad); return }
     setBusy(true); setErr(null)
     try {
+      if (auth) {
+        const session = await auth.passwordRegister(n, pw, code.trim(), mail)
+        await auth.complete(session, { onConnected: close })
+        toast(t('Welcome, {0}', session.user.name))
+        return
+      }
       const u = await passwordRegister(n, pw, code.trim(), mail)
       const st = useStore.getState()
       st.setUser(u); close()
@@ -273,7 +284,7 @@ export function ProveOwner({ passkey, password, onProof, explain = passwordError
       if (live.current) setBusy(false)
     }
   }
-  const withPasskey = !!passkey && webauthnOK()
+  const withPasskey = !!passkey && (webauthnOK() || androidLogin)
   const withPassword = ev => {
     ev.preventDefault()
     if (!pw) { setErr(t('Enter your password.')); return }
@@ -332,7 +343,7 @@ export function PasswordRow({ version = 0 }) {
   useAgainOnceReached(unreached, load)
   if (!st) return null
   // Nothing here could set a first password without a passkey ceremony.
-  if (!st.set && (!webauthnOK() || !st.passkeys)) return null
+  if (!st.set && (!(webauthnOK() || androidLogin) || !st.passkeys)) return null
   const blocked = !st.set && st.nameTaken
   const subtitle = blocked ? t('Another profile already signs in with this name.')
     : st.set ? t('Set · sign in as “{0}”', st.name)
@@ -362,7 +373,10 @@ export function PasswordSheet({ status, close, done }) {
     setBusy(true); setErr(null)
     try {
       const proof = withPasskey ? await passkeyAssertion() : { current }
-      await api('/api/account/password', { method: 'POST', body: JSON.stringify({ next, ...proof }) })
+      const res = await api('/api/account/password', { method: 'POST', body: JSON.stringify({ next, ...proof }) })
+      if (MOBILE && typeof res?.token === 'string' && res.token) {
+        await useStore.getState().renewMobileToken?.(res.token)
+      }
       close(); done()
       toast(t('Password saved. You’re now signed out everywhere else.'))
     } catch (e) { if (!dismissed(e)) setErr(passwordError(e)) }
@@ -392,7 +406,7 @@ export function PasswordSheet({ status, close, done }) {
       <div style={{ height: 12 }} />
       <Button type="submit" variant="primary" disabled={busy}>{status.set ? t('Save') : t('Confirm with passkey & save')}</Button>
     </form>
-    {status.set && status.passkeys > 0 && webauthnOK() && <>
+    {status.set && status.passkeys > 0 && (webauthnOK() || androidLogin) && <>
       <div style={{ height: 8 }} />
       <Button type="button" variant="ghost" className="dim" disabled={busy} onClick={() => save(true)}>{t('Forgot it? Confirm with your passkey instead')}</Button>
     </>}

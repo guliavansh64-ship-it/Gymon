@@ -2,8 +2,8 @@
 // In order of how often each one is the answer: a synced passkey, another device that is still
 // signed in, a recovery code from the server's admin, and for whoever runs the server, the
 // server's own command. "I have a code" opens the same redemption a device link has
-// (Passkeys.jsx): a recovery code is redeemed exactly like one. The phone app cannot make a
-// passkey for the server, so there the code goes into a browser first and the app is paired again.
+// (Passkeys.jsx): a recovery code is redeemed exactly like one. Where the app can't make a
+// passkey, the code goes into a browser first and the app is paired again.
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { MOBILE } from '../lib/mobile.js'
@@ -18,7 +18,7 @@ const STEPS = () => [
   ['wrench', t('Running the server yourself?'), t('Get a recovery code for any profile, the owner’s too, on the server: docker compose exec api node recover.js "Your name"')],
 ]
 
-export function LostAccessSheet({ close }) {
+export function LostAccessSheet({ close, onCode }) {
   return <>
     <h3>{t('Lost access?')}</h3>
     <div className="muted small" style={{ marginBottom: 14, lineHeight: 1.5 }}>{t('No panic: your training is safe on the server. One of these gets you back in.')}</div>
@@ -28,11 +28,11 @@ export function LostAccessSheet({ close }) {
         <div><div style={{ fontWeight: 600, marginBottom: 2 }}>{title}</div><div className="small muted" style={{ lineHeight: 1.45, overflowWrap: 'anywhere' }}>{body}</div></div>
       </div>)}
     </div>
-    {MOBILE
+    {MOBILE && !onCode
       ? <div className="small dim" style={{ marginBottom: 14, lineHeight: 1.45 }}>{t('In this app: enter the code on your GymOn site in a browser, then pair the app again from Settings → Account there.')}</div>
-      : <><Button variant="primary" icon="qr" onClick={() => { close(); openDeviceLinkRedeem() }}>{t('I have a code')}</Button><div style={{ height: 8 }} /></>}
+      : <><Button variant="primary" icon="qr" onClick={() => { close(); (onCode || openDeviceLinkRedeem)() }}>{t('I have a code')}</Button><div style={{ height: 8 }} /></>}
     <Button variant="ghost" className="dim" onClick={close}>{t('Done')}</Button>
   </>
 }
 
-export const openLostAccess = () => useUI.getState().openSheet(close => <LostAccessSheet close={close} />)
+export const openLostAccess = ({ onCode } = {}) => useUI.getState().openSheet(close => <LostAccessSheet close={close} onCode={onCode} />)

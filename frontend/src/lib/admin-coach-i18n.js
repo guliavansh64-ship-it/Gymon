@@ -4,7 +4,8 @@ export const COACH_GROUP_COPY = [
   ['Paste an API key', 'Plain HTTPS to the provider. Works on the default api image, nothing extra to install.'],
   ['Runs a local AI runtime', 'Needs the bigger api image built with --target coach.'],
   ['Testing', 'A built-in fake that answers instantly, so the whole loop can be tried without an account.'],
-  ['Sign in with your plan (preview)', 'Your ChatGPT Plus or Pro plan pays for the Coach. Switched on with COACH_CHATGPT_PLAN=on; for your own instance (OpenAI asks hosted apps to apply first).']
+  ['Sign in with your plan (preview)', 'Your ChatGPT Plus or Pro plan pays for the Coach. Switched on with COACH_CHATGPT_PLAN=on; for your own instance (OpenAI asks hosted apps to apply first).'],
+  ['Built-in (Free, no API key)', 'Runs locally on this server with zero external API keys or paid accounts. Ready to use out of the box.']
 ]
 
 export const credentialHint = (auth, meta) => {

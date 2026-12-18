@@ -100,6 +100,13 @@ export default function CoachSetup() {
   const host = hostOf(baseUrlFor(provider, { providerOptions: { [provider]: { baseUrl } } }))
   const serverHasCoach = !!(user && config?.coach?.enabled)
 
+  const useBuiltin = async () => {
+    await setCoachLocal({ mode: 'builtin' })
+    setChoice(null)
+    toast(t('The Coach is on'))
+    nav('/coach')
+  }
+
   const useServer = async () => {
     if (!user) return openSheet(close => <ConnectSheet close={close} />)
     await setCoachLocal({ mode: 'server' })
@@ -237,6 +244,7 @@ export default function CoachSetup() {
 
   const current = coachLocal?.mode === 'server' ? t('Runs on your GymOn server')
     : coachLocal?.mode === 'byok' ? t('Runs on this phone with your own API key')
+    : coachLocal?.mode === 'builtin' ? t('Runs locally on this phone with zero API keys')
     : t('Off. Choose how the Coach should run.')
 
   return <div className="narrow">
@@ -251,6 +259,9 @@ export default function CoachSetup() {
     </Section>
 
     <Section title={t('How should the Coach run?')} footer={current}>
+      <Row icon="sparkles" iconTint="var(--green)" title={t('Built-in Free Coach (Local)')}
+        subtitle={t('Runs directly on this phone with zero API keys or servers required.')}
+        accessory="chevron" onClick={useBuiltin} />
       <Row icon="rocket" iconTint="var(--indigo)" title={t('Use my self-hosted GymOn')}
         subtitle={user ? (serverHasCoach ? t('Your server runs the Coach with whatever provider its admin set up. Nothing new leaves this phone beyond what already syncs.') : config == null ? t('Loading…') : t('Your server has no Coach enabled. Ask its admin, or bring your own key below.')) : t('Connect to my server')}
         accessory="chevron" onClick={() => { if (!user || serverHasCoach) useServer(); else setChoice('server') }} />

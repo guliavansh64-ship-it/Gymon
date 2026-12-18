@@ -10,8 +10,8 @@ android {
         applicationId "com.gymon.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 57
-        versionName "1.4.6"
+        versionCode 73
+        versionName "1.5.9"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -63,7 +63,7 @@ android {
     // losing its data. The page asks which one it runs in (ChannelPlugin, lib/channel.js).
     // "fdroid" is the build F-Droid makes from the public source: nothing from Google Play services
     // or ML Kit (see the F-Droid block below the dependencies), no updater (F-Droid updates it),
-    // the repository's 180 px animations only. Same applicationId and versionCode as the APK;
+    // the repository's 180 px animations only. Same applicationId as the APK;
     // F-Droid signs it with its own key unless its build matches ours (docs/APP_STORES.md).
     // "offline" is GymOn Offline: the F-Droid build with the INTERNET permission taken out
     // (src/offline/AndroidManifest.xml), so the phone itself guarantees it never talks to anyone.
@@ -131,6 +131,11 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    // AndroidX WebView's Web Authentication feature forwards WebAuthn create/get requests to
+    // Credential Manager, enabling the same passkeys used by the GymOn website in the app.
+    implementation "androidx.webkit:webkit:1.14.0"
+    implementation "androidx.credentials:credentials:1.6.0-beta02"
+    implementation "androidx.credentials:credentials-play-services-auth:1.6.0-beta02"
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"

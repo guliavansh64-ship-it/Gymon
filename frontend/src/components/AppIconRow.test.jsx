@@ -30,11 +30,12 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 const { default: AppIconRow } = await import('./AppIconRow.jsx')
-const { _resetAppIconForTests } = await import('../lib/app-icon.js')
+const { _resetAppIconForTests, SEASONAL_APP_ICON_IDS, nativeAppIconForLogo, setAppIcon, syncAutoAppIcon, markManualAppIcon, clearManualAppIcon } = await import('../lib/app-icon.js')
 const { searchSettings } = await import('../views/settings-pages.js')
 
 let host, root
 beforeEach(() => {
+  localStorage.clear()
   // December 2026: the Christmas icon is out (it is not offered before 1 December 2026).
   vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true }); vi.setSystemTime(new Date(2026, 11, 3, 12))
   Object.assign(m, { state: { supported: true, name: 'default' }, later: false, fail: false, calls: [], toast: vi.fn() })
@@ -131,10 +132,54 @@ describe('App icon row', () => {
     expect(m.calls).toEqual([])
   })
 
-  it('the settings search offers it only where the row can show', () => {
+  it('the settings search omits App icon when branding is locked', () => {
     const tr = s => s
     const ctx = { user: null, mobile: true, android: true, demo: false }
-    expect(searchSettings('app icon', { ...ctx, appIcons: true }, tr).map(h => h.title)).toEqual(['App icon'])
+    expect(searchSettings('app icon', { ...ctx, appIcons: true }, tr)).toEqual([])
     expect(searchSettings('app icon', { ...ctx, mobile: false, appIcons: false }, tr)).toEqual([])
+  })
+
+  it('maps all 16 calendar-driven logos 1:1 to native launcher icon aliases', () => {
+    for (const id of SEASONAL_APP_ICON_IDS) {
+      expect(nativeAppIconForLogo(id)).toBe(id)
+    }
+    expect(nativeAppIconForLogo('pro')).toBe('default')
+    expect(nativeAppIconForLogo('custom')).toBe('default')
+    expect(nativeAppIconForLogo('unknown')).toBe('default')
+  })
+
+  it('setAppIcon accepts all 16 seasonal/festival icon ids and rejects unknown ids', async () => {
+    await expect(setAppIcon('diwali')).resolves.toMatchObject({ name: 'diwali' })
+    await expect(setAppIcon('monsoon')).resolves.toMatchObject({ name: 'monsoon' })
+    await expect(setAppIcon('not-an-icon')).rejects.toThrow('unknown icon')
+  })
+
+  it('syncAutoAppIcon switches the native launcher icon, clears manual overrides, and always enforces calendar sync when locked', async () => {
+    await syncAutoAppIcon('diwali')
+    expect(m.calls).toEqual([{ name: 'diwali' }])
+    expect(localStorage.getItem('gym_auto_app_icon_v1')).toBe('diwali')
+
+    // Subsequent seasonal rollover updates directly to the seasonal icon id
+    await syncAutoAppIcon('monsoon')
+    expect(m.calls).toEqual([{ name: 'diwali' }, { name: 'monsoon' }])
+    expect(localStorage.getItem('gym_auto_app_icon_v1')).toBe('monsoon')
+
+    // Stale manual override and non-matching current icon are cleared and overridden when locked
+    markManualAppIcon('sky')
+    m.state.name = 'sky'
+    m.calls.length = 0
+    await syncAutoAppIcon('christmas')
+    expect(localStorage.getItem('gym_app_icon_manual_v1')).toBeNull()
+    expect(m.calls).toEqual([{ name: 'christmas' }])
+
+    // Calling again when already on target skips redundant native setIcon
+    m.calls.length = 0
+    await syncAutoAppIcon('christmas')
+    expect(m.calls).toEqual([])
+
+    // Pro / custom fall back to default
+    await syncAutoAppIcon('pro')
+    expect(m.calls).toEqual([{ name: 'default' }])
+    clearManualAppIcon()
   })
 })

@@ -53,7 +53,8 @@ export function parseHeadersText(text) {
 
 // Which chips go under which heading. Runtime-backed providers are the ones that need the
 // bigger `coach` image; the fixture exists so the whole loop can be walked without any account.
-const RUNTIME_IDS = ['claude', 'codex']
+const HIDDEN_PROVIDERS = new Set(['openai', 'codex', 'chatgpt'])
+const RUNTIME_IDS = ['claude']
 
 // One line where the key is pasted, for the two providers where a key costs less than people think.
 // Claude Max, Ultra and Team include monthly API credits (support.claude.com/en/articles/17154008);
@@ -64,6 +65,7 @@ export function ProviderHint({ id }) {
   if (id === 'gemini') return <div className="adm-hint adm-tip"><Icon name="lightbulb" /><span><b>{adminT("A free key in a minute.")}</b> <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">{adminT("Open Google AI Studio")}</a>{adminT(", press Create API key, copy it, then Add API key here and Test the Coach.")}</span></div>
   return null
 }
+const BUILTIN_IDS = ['builtin']
 const TESTING_IDS = ['fixture']
 
 export default function AdminCoach() {
@@ -142,7 +144,8 @@ export default function AdminCoach() {
     <div className="adm-lead">{adminT('Force-disabled by ')}<code>COACH_DISABLED</code>{adminT(' in the server environment. Remove that variable and restart to configure the Coach here.')}</div>
   </div>
 
-  const meta = d.providers.find(p => p.id === d.provider) || {}
+  const visibleProviders = (d.providers || []).filter(p => !HIDDEN_PROVIDERS.has(p.id) && p.signIn !== 'chatgpt')
+  const meta = visibleProviders.find(p => p.id === d.provider) || (d.providers || []).find(p => p.id === d.provider) || {}
   const authState = d.auth?.state
   const authed = authState === 'connected' || authState === 'not-required' || authState === 'optional'
   const needsEndpoint = !!meta.baseUrl
@@ -156,16 +159,18 @@ export default function AdminCoach() {
           : !d.runtime.ok ? adminT('On, but the provider can’t be reached. See the Test step.')
             : adminT('On')
 
-  // Chips, grouped.
+  // Chips, grouped (OpenAI/Codex/ChatGPT options remain hidden by policy).
   const groups = [
-    { sourceTitle: COACH_GROUP_COPY[0][0], hint: COACH_GROUP_COPY[0][1], items: d.providers.filter(p => p.http) },
-    { sourceTitle: COACH_GROUP_COPY[1][0], hint: COACH_GROUP_COPY[1][1], items: d.providers.filter(p => RUNTIME_IDS.includes(p.id)) },
-    { sourceTitle: COACH_GROUP_COPY[3][0], hint: COACH_GROUP_COPY[3][1], items: d.providers.filter(p => p.signIn === 'chatgpt') },
-    { sourceTitle: COACH_GROUP_COPY[2][0], hint: COACH_GROUP_COPY[2][1], items: d.providers.filter(p => TESTING_IDS.includes(p.id)) }
+    { sourceTitle: COACH_GROUP_COPY[4][0], hint: COACH_GROUP_COPY[4][1], items: visibleProviders.filter(p => BUILTIN_IDS.includes(p.id)) },
+    { sourceTitle: COACH_GROUP_COPY[0][0], hint: COACH_GROUP_COPY[0][1], items: visibleProviders.filter(p => p.http) },
+    { sourceTitle: COACH_GROUP_COPY[1][0], hint: COACH_GROUP_COPY[1][1], items: visibleProviders.filter(p => RUNTIME_IDS.includes(p.id)) },
+    { sourceTitle: COACH_GROUP_COPY[2][0], hint: COACH_GROUP_COPY[2][1], items: visibleProviders.filter(p => TESTING_IDS.includes(p.id)) }
   ]
 
-  const hasCredentialStep = !!(meta.setupToken || meta.apiKey || meta.signIn === 'chatgpt')
-  const lists = !!(meta.http || meta.signIn === 'chatgpt')
+  const isBuiltin = d.provider === 'builtin'
+  const hasCredentialStep = !!(meta.setupToken || meta.apiKey)
+  const hasModelStep = !isBuiltin
+  const lists = !!meta.http
   // The model this provider was explicitly GIVEN — as opposed to `d.model`, which falls back to
   // the provider's own default. Both halves of the Model step (the dropdown and the free-text
   // box) read this one value, so they cannot disagree about what is configured.
@@ -174,10 +179,10 @@ export default function AdminCoach() {
   const step2Done = hasEndpoint
   const step3Done = authed
   const step4Done = !!d.model
-  const step5Done = !!testResult?.ok || !!d.lastSuccess
+  const step5Done = !!testResult?.ok || !!d.lastSuccess || (isBuiltin && !!d.runtime?.ok)
   // Step numbers only count the steps this provider actually shows — and like any wizard,
   // only the first unfinished step stands open; everything done folds to its summary line.
-  const flags = [step1Done, ...(needsEndpoint ? [step2Done] : []), ...(hasCredentialStep ? [step3Done] : []), step4Done, step5Done]
+  const flags = [step1Done, ...(needsEndpoint ? [step2Done] : []), ...(hasCredentialStep ? [step3Done] : []), ...(hasModelStep ? [step4Done] : []), step5Done]
   const doneCount = flags.filter(Boolean).length
   const firstTodo = flags.indexOf(false)
   let n = 1
@@ -192,8 +197,8 @@ export default function AdminCoach() {
       <h2>{adminT('AI Coach')}</h2>
       <p>{adminT('An optional coach that designs training plans and reviews what people actually log. Off right now, so nobody sees it anywhere in the app.')}</p>
       <div className="adm-hero-feats">
-        <div><Icon name="key" /><span><b>{adminT("Bring any AI.")}</b>{' '}{adminT("An API key from Anthropic, OpenAI or Gemini, or a free local model via Ollama.")}</span></div>
-        <div><Icon name="chat" /><span><b>{adminT("Or skip the key.")}</b>{' '}{adminT("With")}{' '}<code>{'MCP=on'}</code>{' '}{adminT("everyone can add GymOn to the Claude, ChatGPT or Gemini they already pay for: Settings, Use your subscription.")}</span></div>
+        <div><Icon name="key" /><span><b>{adminT("Bring any AI.")}</b>{' '}{adminT("An API key from Anthropic, Gemini or OpenRouter, the built-in local coach, or a free local model via Ollama.")}</span></div>
+        <div><Icon name="chat" /><span><b>{adminT("Or skip the key.")}</b>{' '}{adminT("With")}{' '}<code>{'MCP=on'}</code>{' '}{adminT("everyone can add GymOn to the Claude or Gemini subscription they already pay for: Settings, Use your subscription.")}</span></div>
         <div><Icon name="shield" /><span><b>{adminT("Private by design.")}</b>{' '}{adminT("A strict allowlist decides what leaves; every change needs the user's yes and can be undone.")}</span></div>
         <div><Icon name="person" /><span><b>{adminT("Each user decides.")}</b>{' '}{adminT("Turning it on only makes the Coach available; every person consents for themselves.")}</span></div>
       </div>
@@ -234,7 +239,7 @@ export default function AdminCoach() {
 
       {/* ---------- endpoint (compatible only) ---------- */}
       {needsEndpoint && <Step n={num()} title={adminT('Endpoint')} hint={d.baseUrl || adminT('Where the model runs')} done={step2Done} {...stepAt()}>
-        <div className="adm-hint">{adminT('The address of any server that speaks OpenAI’s chat API:')} <b>Ollama</b>, <b>LM Studio</b>, <b>vLLM</b>, <b>OpenRouter</b>, {adminT('or a gateway of your own. The base as your provider documents it, with or without its version')} (<code>/v1</code>, <code>/v4</code>), {adminT('and no key in the URL.')}</div>
+        <div className="adm-hint">{adminT('The address of any server that speaks a compatible chat API:')} <b>Ollama</b>, <b>LM Studio</b>, <b>vLLM</b>, <b>OpenRouter</b>, {adminT('or a gateway of your own. The base as your provider documents it, with or without its version')} (<code>/v1</code>, <code>/v4</code>), {adminT('and no key in the URL.')}</div>
         <div className="adm-field">
           <label>{adminT('Base URL')}</label>
           <TextField key={d.baseUrl || ''} defaultValue={d.baseUrl || ''} placeholder={"http://ollama:11434  or  https://openrouter.ai/api"} inputMode="url" autoCapitalize="none" autoCorrect="off"
@@ -286,13 +291,12 @@ export default function AdminCoach() {
             {adminT("The stored credential can't be decrypted. This usually means")} <code>./data</code>{' '}{adminT('was restored without its')}{' '}<code>secret</code> {adminT('file. Add the key again to fix it.')}
           </div>}
           {authState === 'optional' && <div className="adm-hint">{adminT("This endpoint works without a key. Add one only if your server asks for it (OpenRouter does; a model on your own network usually does not).")}</div>}
-          {authState === 'none' && meta.signIn !== 'chatgpt' && <div className="adm-hint">{meta.setupToken
+          {authState === 'none' && <div className="adm-hint">{meta.setupToken
             ? adminT("Paste either a Claude Code setup token (your subscription) or an Anthropic API key (pay per use).")
             : adminT("Paste an API key from the provider's console. It is stored encrypted on this server and sent to the provider only while a job runs.")}</div>}
           {authState === 'none' && meta.setupToken && <SetupTokenRisk />}
           {authState === 'none' && <ProviderHint id={d.provider} />}
           <div className="adm-actions">
-            {meta.signIn === 'chatgpt' && <ChatGptSignIn onDone={load} />}
             {meta.signIn === 'pkce' && <Button size="sm" variant="primary" icon="person" disabled={busy}
               onClick={() => import('../lib/openrouter-signin.js').then(m => m.startWebSignIn({ back: '#/admin' }))}>{adminT("Sign in with OpenRouter")}</Button>}
             {meta.setupToken && <Button size="sm" variant="primary" icon="key" disabled={busy}
@@ -302,12 +306,12 @@ export default function AdminCoach() {
               {meta.keyOptional ? adminT("Add API key (optional)") : adminT("Add API key")}</Button>}
             {meta.keyUrl && <Button size="sm" variant="tinted" icon="link" onClick={() => window.open(meta.keyUrl, '_blank', 'noopener')}>{adminT("Get a key")}</Button>}
           </div>
-          {meta.signIn === 'pkce' && <div className="adm-hint" style={{ margin: '6px 0 0' }}>{adminT("OpenRouter's own sign-in (OAuth PKCE): you approve GymOn on openrouter.ai and it hands back a key of your own, billed to your OpenRouter credits. One key for Claude, GPT, Gemini and the rest.")}</div>}
+          {meta.signIn === 'pkce' && <div className="adm-hint" style={{ margin: '6px 0 0' }}>{adminT("OpenRouter's own sign-in (OAuth PKCE): you approve GymOn on openrouter.ai and it hands back a key of your own, billed to your OpenRouter credits. One key for Claude, Gemini, DeepSeek and the rest.")}</div>}
         </>}
       </Step>}
 
       {/* ---------- model ---------- */}
-      <Step n={num()} title={adminT('Model')} hint={d.model || (meta.defaultModel ? adminT('default: ') + meta.defaultModel : adminT('not chosen yet'))} done={step4Done} {...stepAt()}>
+      {hasModelStep && <Step n={num()} title={adminT('Model')} hint={d.model || (meta.defaultModel ? adminT('default: ') + meta.defaultModel : adminT('not chosen yet'))} done={step4Done} {...stepAt()}>
         <div className="adm-hint">{meta.http
           ? adminT('Which model the provider should use. "List models" asks the provider for its current list, so nothing here goes stale.')
           : adminT('Optional. Leave it empty to use the runtime’s own default.')}</div>
@@ -326,7 +330,7 @@ export default function AdminCoach() {
           <Button size="sm" variant="tinted" icon="reset" disabled={busy} onClick={loadModels}>{models ? adminT("Refresh list") : adminT("List models")}</Button>
           {models && models.length ? <span className="dim small" style={{ alignSelf: 'center' }}>{models.length}{' '}{adminT("served by the provider")}</span> : null}
         </div>}
-      </Step>
+      </Step>}
 
       {/* ---------- test ---------- */}
       <Step n={num()} title={adminT('Test')} hint={step5Done ? adminT('passed') : adminT('one real round trip, no user data')} done={step5Done} {...stepAt()} forceOpen={!!testResult}>
@@ -364,7 +368,7 @@ export default function AdminCoach() {
           <div className="adm-kv"><span className="k">{adminT('Max message length')}</span>
             <span className="v"><input className="num" type="number" min="200" max="4000" defaultValue={d.maxMessageLen} disabled={busy}
               onBlur={e => +e.target.value !== d.maxMessageLen && patch({ maxMessageLen: +e.target.value })} /></span></div>
-          <div className="adm-hint" style={{ marginTop: 10 }}>{adminT('The ceiling on a single provider answer. Reasoning models — DeepSeek-style endpoints, or a "thinking" Gemini/OpenAI model — count their hidden reasoning against it, so a plan can fail with "the answer was cut off at the output limit" even though the plan itself is short. Raise it if that happens; keep it within the model’s own output limit.')}</div>
+          <div className="adm-hint" style={{ marginTop: 10 }}>{adminT('The ceiling on a single provider answer. Reasoning models — DeepSeek-style endpoints, or a "thinking" Gemini or Claude model — count their hidden reasoning against it, so a plan can fail with "the answer was cut off at the output limit" even though the plan itself is short. Raise it if that happens; keep it within the model’s own output limit.')}</div>
           <div className="adm-kv"><span className="k">{adminT('Max output tokens')}</span>
             <span className="v"><input className="num" type="number" min="1024" max="65536" defaultValue={d.maxOutputTokens} disabled={busy}
               onBlur={e => +e.target.value !== d.maxOutputTokens && patch({ maxOutputTokens: +e.target.value })} /></span></div>
@@ -380,7 +384,7 @@ export default function AdminCoach() {
           <div className="adm-group-t" style={{ marginTop: 14 }}>{adminT("Web research")}</div>
           <div className="row between" style={{ gap: 12, alignItems: 'flex-start' }}>
             <div className="adm-hint" style={{ margin: 0 }}>
-              <b>{adminT("Let the Coach search the web for chat questions.")}</b>{' '}{adminT("Uses the provider's own search tool (Anthropic web search, OpenAI web search, Google Search grounding, OpenRouter's web plugin), which most providers bill per search on top of tokens. Each person also switches it on for themselves, and the chat shows the pages it used.")}{meta.web === false ? adminT(" The current provider has no search tool.") : ''}
+              <b>{adminT("Let the Coach search the web for chat questions.")}</b>{' '}{adminT("Uses the provider's own search tool (Anthropic web search, Google Search grounding, OpenRouter's web plugin), which most providers bill per search on top of tokens. Each person also switches it on for themselves, and the chat shows the pages it used.")}{meta.web === false ? adminT(" The current provider has no search tool.") : ''}
             </div>
             <Switch checked={!!d.web} disabled={busy} onChange={v => patch({ web: v })} />
           </div>
@@ -417,7 +421,23 @@ export default function AdminCoach() {
           <div className="tiles" style={{ textAlign: 'start', marginBottom: 10 }}>
             <div className="tile"><div className="l">{adminT('Jobs today')}</div><div className="v v-sm">{d.jobsToday}</div></div>
             <div className="tile"><div className="l">{adminT('Last success')}</div><div className="v" style={{ fontSize: 'var(--fs-footnote)' }}>{rel(d.lastSuccess?.at)}</div></div>
+            {d.usageStats && <>
+              <div className="tile"><div className="l">{adminT('Total jobs')}</div><div className="v v-sm">{d.usageStats.totalJobs ?? 0}</div></div>
+              <div className="tile"><div className="l">{adminT('Succeeded')}</div><div className="v v-sm">{d.usageStats.succeeded ?? 0}</div></div>
+              <div className="tile"><div className="l">{adminT('Failed jobs')}</div><div className="v v-sm">{d.usageStats.failed ?? 0}</div></div>
+              <div className="tile"><div className="l">{adminT('Avg duration')}</div><div className="v" style={{ fontSize: 'var(--fs-footnote)' }}>{d.usageStats.averageMs ? adminT('{0} s', Math.max(1, Math.round(d.usageStats.averageMs / 1000))) : adminT('never')}</div></div>
+            </>}
           </div>
+          {d.usageStats?.byKind && Object.keys(d.usageStats.byKind).length > 0 && <>
+            <div className="adm-group-t">{adminT('Usage by job type')}</div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+              {Object.entries(d.usageStats.byKind).map(([kind, stats]) => (
+                <span key={kind} className="adm-pill">
+                  {kind === 'create' ? adminT('Plan') : kind === 'review' ? adminT('Review') : kind}: {stats.total ?? 0} ({adminT('{0} ok', stats.succeeded ?? 0)}, {adminT('{0} failed', stats.failed ?? 0)})
+                </span>
+              ))}
+            </div>
+          </>}
           {d.lastError && <>
             <div className="adm-group-t">{adminT('Last failure')}</div>
             <div className="adm-result bad" style={{ marginTop: 0, marginBottom: 10 }}>
@@ -425,6 +445,22 @@ export default function AdminCoach() {
               {d.lastError.detail ? <span className="small">{d.lastError.detail}</span> : null}
               <div className="dim" style={{ fontSize: 'var(--fs-caption2)', marginTop: 4 }}>{rel(d.lastError.at)}</div>
             </div>
+          </>}
+          {d.usageStats && <>
+            <div className="adm-group-t">{adminT('Recent error reports')}</div>
+            {d.usageStats.recentErrors?.length ? <div className="list" style={{ marginBottom: 10 }}>
+              {d.usageStats.recentErrors.slice(0, 10).map((err, i) => <div key={i} className="adm-coach-err" style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '8px 0', borderBottom: 'var(--hair) solid var(--sep)', fontSize: '.8438rem' }}>
+                <div>
+                  <div style={{ fontWeight: 600, color: 'var(--red)' }}>{failureTitle(err.errorClass)}</div>
+                  <div className="dim" style={{ fontSize: 'var(--fs-caption2)' }}>
+                    {err.kind === 'create' ? adminT('Plan') : err.kind === 'review' ? adminT('Review') : (err.kind || adminT('Job'))}
+                    {err.trigger === 'scheduled' ? ' · ' + adminT('scheduled') : ''}
+                    {err.ms ? ' · ' + adminT('{0} s', Math.round(err.ms / 1000)) : ''}
+                  </div>
+                </div>
+                <span className="dim" style={{ fontSize: 'var(--fs-caption)', flex: 'none' }}>{rel(err.at)}</span>
+              </div>)}
+            </div> : <div className="adm-empty" style={{ marginBottom: 8 }}>{adminT('No error reports.')}</div>}
           </>}
           <div className="adm-group-t">{adminT('Recent jobs')}</div>
           {d.recent?.length ? <div className="adm-log">
@@ -470,37 +506,6 @@ function SetupTokenRisk() {
   return <div className="adm-risk" role="note"><Icon name="warning" /><span>{adminT(SETUP_TOKEN_RISK)}</span></div>
 }
 
-/* Sign in with ChatGPT for plan usage (api/coach/chatgpt-plan.js). OpenAI sends the browser back
-   to a loopback address on this computer, which no page answers: the address it shows is what
-   finishes the sign-in here. */
-function ChatGptSignIn({ onDone }) {
-  useLang()
-  const toast = useUI(s => s.toast)
-  const [started, setStarted] = useState(false)
-  const [cb, setCb] = useState('')
-  const [busy, setBusy] = useState(false)
-  const start = async () => {
-    setBusy(true)
-    try { const r = await api('/api/admin/coach/chatgpt/start', { method: 'POST', body: '{}' }); window.open(r.url, '_blank', 'noopener'); setStarted(true) }
-    catch (e) { toast(e.message) }
-    setBusy(false)
-  }
-  const finish = async () => {
-    setBusy(true)
-    try { const r = await api('/api/admin/coach/chatgpt/finish', { method: 'POST', body: JSON.stringify({ callback: cb.trim() }) }); toast(adminT('Signed in') + (r.account ? ' ' + adminT('as') + ' ' + r.account : '')); setCb(''); setStarted(false); onDone() }
-    catch (e) { toast(e.message) }
-    setBusy(false)
-  }
-  return <div style={{ flexBasis: '100%' }}>
-    <Button size="sm" variant="primary" icon="person" disabled={busy} onClick={start}>{adminT("Continue with ChatGPT")}</Button>
-    {started && <>
-      <div className="adm-hint" style={{ margin: '10px 0 6px' }}>{adminT("Allow plan use on the ChatGPT page. It then sends you to")}{' '}<code>127.0.0.1:1455</code>{adminT(", which shows an error page: that is expected. Copy that whole address from the address bar and paste it here.")}</div>
-      <TextField value={cb} placeholder={"http://127.0.0.1:1455/auth/callback?code=…"} autoCapitalize="none" autoCorrect="off" onChange={e => setCb(e.target.value)} />
-      <div className="adm-actions" style={{ marginTop: 8 }}><Button size="sm" variant="primary" icon="check" disabled={busy || !cb.trim()} onClick={finish}>{adminT("Finish sign-in")}</Button></div>
-    </>}
-    <div className="adm-hint" style={{ margin: '6px 0 0' }}>{adminT("Uses your ChatGPT plan's limits, shared with ChatGPT itself.")}{' '}<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">{adminT("Manage usage")}</a>{' '}{adminT("there.")}</div>
-  </div>
-}
 
 function SetupTokenSheet({ close, onDone, label }) {
   const toast = useUI(s => s.toast)

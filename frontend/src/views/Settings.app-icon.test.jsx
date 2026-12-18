@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from './Settings.jsx'
 import { bindUI } from '../components/ui.jsx'
+import { LOGO_BRAND_LOCKED } from '../lib/gymon-logos.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -84,10 +85,10 @@ const picker = () => !!host.querySelector('.app-icon-stub')
 const shortcut = () => rowOf('Try the Halloween app icon')
 
 describe('App icon row in Look & Home', () => {
-  it.each(['ios', 'android'])('is there in the phone app (%s)', async platform => {
+  it.each(['ios', 'android'])('respects LOGO_BRAND_LOCKED in the phone app (%s)', async platform => {
     globalThis.Capacitor = { getPlatform: () => platform }
     await mount('look')
-    expect(picker()).toBe(true)
+    expect(picker()).toBe(!LOGO_BRAND_LOCKED)
   })
 
   it('is not there on the web', async () => {
@@ -99,9 +100,13 @@ describe('App icon row in Look & Home', () => {
 })
 
 describe('Seasonal themes: the Halloween icon shortcut', () => {
-  it.each(['ios', 'android'])('shows on the phone while Halloween is on and opens the picker (%s)', async platform => {
+  it.each(['ios', 'android'])('respects LOGO_BRAND_LOCKED on the phone while Halloween is on (%s)', async platform => {
     globalThis.Capacitor = { getPlatform: () => platform }
     await mount('themes')
+    if (LOGO_BRAND_LOCKED) {
+      expect(shortcut()).toBeFalsy()
+      return
+    }
     expect(shortcut()).toBeTruthy()
     await act(async () => { shortcut().click() })
     expect(mocks.nav).toHaveBeenCalledWith('/settings/look', { state: { find: 'App icon' } })

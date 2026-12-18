@@ -92,3 +92,29 @@ test('workout dates reject calendar overflow and fall back to a valid recorded s
   assert.equal(workoutDay({ d: 'bad' }), null);
   assert.equal(workoutDay(null), null);
 });
+
+test('a custom from/to window is respected and subscription activations land in their bucket', () => {
+  const report = buildAdminAnalytics({
+    now,
+    from: '2026-06-01',
+    to: '2026-06-10',
+    subscriptions: [
+      { status: 'active', kind: 'trial', createdAt: Date.UTC(2026, 5, 5, 9), expiresAt: now + 3 * DAY },
+      { status: 'active', kind: 'manual', createdAt: Date.UTC(2026, 4, 5, 9), expiresAt: now + 30 * DAY },
+    ],
+  });
+  assert.equal(report.range.days, 10);
+  assert.equal(report.range.from, '2026-06-01');
+  assert.equal(report.range.to, '2026-06-10');
+  assert.equal(report.range.bucket, 'day');
+  assert.equal(report.users.series.length, 10);
+  assert.equal(report.subscriptions.series.reduce((sum, row) => sum + row.activated, 0), 1, 'only the activation inside the window is counted');
+});
+
+test('a year-long window is grouped by month, not by 53 weekly bars', () => {
+  const report = buildAdminAnalytics({ now, days: 365 });
+  assert.equal(report.range.bucket, 'month');
+  assert.equal(report.range.from, '2025-06-16');
+  assert.equal(report.range.to, today);
+  assert.equal(report.users.series.length, 13);
+});

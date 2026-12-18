@@ -1,6 +1,7 @@
 import Foundation
 import Capacitor
 import AuthenticationServices
+import UIKit
 
 /**
  * Sign in with the server's identity provider (OIDC) in the system browser
@@ -18,6 +19,7 @@ public class OidcBrowserPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthentication
     public let jsName = "OidcBrowser"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
     ]
     private var session: ASWebAuthenticationSession?
 
@@ -47,6 +49,20 @@ public class OidcBrowserPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthentication
             if !session.start() {
                 self.session = nil
                 call.reject("the browser could not open", "failed")
+            }
+        }
+    }
+
+    @objc func openExternal(_ call: CAPPluginCall) {
+        guard let raw = call.getString("url"), let url = URL(string: raw),
+              url.scheme == "https" || url.scheme == "http" else {
+            call.reject("not a web address", "failed")
+            return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { opened in
+                if opened { call.resolve(["opened": true]) }
+                else { call.reject("no browser on this phone", "failed") }
             }
         }
     }

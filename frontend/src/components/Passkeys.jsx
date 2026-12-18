@@ -15,6 +15,7 @@ import { askAddDeviceData } from '../sheets.jsx'
 import { passwordError, notReached, useAgainOnceReached, ProveOwner } from './PasswordAuth.jsx'
 import QrCanvas from './QrCanvas.jsx'
 import { MOBILE } from '../lib/mobile.js'
+import { androidLogin } from '../lib/android-auth.js'
 import { Row, Button } from './ui.jsx'
 
 const ui = () => useUI.getState()
@@ -104,7 +105,7 @@ export function PasskeysSheet({ close, changed }) {
     {st.passkeys.length === 1 && st.lastWayIn && <div className="dim small" style={{ marginTop: 8 }}>
       {t('It is your only way in, so it cannot be removed until there is another.')}</div>}
     <div style={{ height: 14 }} />
-    {webauthnOK() && <><Button variant="primary" icon="plus" onClick={add}>{t('Add a passkey')}</Button><div style={{ height: 8 }} /></>}
+    {(webauthnOK() || androidLogin) && <><Button variant="primary" icon="plus" onClick={add}>{t('Add a passkey')}</Button><div style={{ height: 8 }} /></>}
     <Button onClick={close}>{t('Done')}</Button>
   </>
 }
@@ -221,7 +222,7 @@ export function DeviceLinkSheet({ close }) {
   const server = MOBILE ? useStore.getState().sync?.server : null
   const url = link ? (server ? deviceLinkUrl(link.code, new URL(server.replace(/\/?$/, '/'))) : deviceLinkUrl(link.code)) : ''
   // A paired phone holds no passkey for the server, so there only the password can confirm.
-  const passkey = !MOBILE && !!st && st.passkeys.length > 0
+  const passkey = (!MOBILE || androidLogin) && !!st && st.passkeys.length > 0
   const copy = async () => { if (await copyText(url)) toast(t('Copied')) }
   return <>
     <h3>{t('Add another device')}</h3>
@@ -229,7 +230,7 @@ export function DeviceLinkSheet({ close }) {
       <div className="muted small" style={{ marginBottom: 14 }}>
         {t('You get a code that lets your phone or another computer create a passkey for this profile. First confirm that it is you.')}
       </div>
-      {MOBILE && !st.password
+      {MOBILE && !passkey && !st.password
         ? <div className="dim small">{t('This app can’t confirm with a passkey. Make the code in a browser signed in to this profile, or add a password there first.')}</div>
         : <ProveOwner passkey={passkey} password={st.password} explain={passkeyError}
           onProof={async proof => setLink(await post('/api/account/device-link', proof))} />}
@@ -267,7 +268,7 @@ export function PairSheet({ close }) {
     const timer = setTimeout(() => setExpired(true), Math.max(0, pair.expires - Date.now()))
     return () => clearTimeout(timer)
   }, [pair])
-  const passkey = !MOBILE && !!st && st.passkeys.length > 0
+  const passkey = (!MOBILE || androidLogin) && !!st && st.passkeys.length > 0
   const made = async proof => {
     const r = await post('/api/pair/create', proof)
     setPair({ code: r.code, expires: Date.now() + PAIR_MINUTES * 60000 })
@@ -276,7 +277,7 @@ export function PairSheet({ close }) {
     <h3>{t('Pair the mobile app')}</h3>
     {!st ? <div className="muted small">…</div> : !pair ? <>
       <div className="muted small" style={{ marginBottom: 14 }}>{t('First confirm that it is you.')}</div>
-      {MOBILE && !st.password
+      {MOBILE && !passkey && !st.password
         ? <div className="dim small">{t('This app can’t confirm with a passkey. Make the code in a browser signed in to this profile, or add a password there first.')}</div>
         : <ProveOwner passkey={passkey} password={st.password} explain={passkeyError} onProof={made} />}
     </> : expired ? <>
@@ -310,7 +311,7 @@ export function PairSheet({ close }) {
    sender chooses theirs — the sheet says which profile this device ends up in and to go on only
    with a code from a device of one's own, and a guest's workouts go into that profile only when
    the guest says so, even into one that has nothing yet (adoptProfile's alwaysAsk). */
-export function DeviceLinkRedeemSheet({ close }) {
+export function DeviceLinkRedeemSheet({ close, auth }) {
   const user = useStore(s => s.user)
   const pending = useStore(s => s.linkCode)
   const [code, setCode] = useState(pending || '')
@@ -319,13 +320,13 @@ export function DeviceLinkRedeemSheet({ close }) {
   const [err, setErr] = useState(null)
   const ref = useRef(null)
   const check = async c => {
-    const r = await post('/api/device-link/options', { code: c })
+    const r = auth ? await auth.deviceOptions(c) : await post('/api/device-link/options', { code: c })
     const i = { ...r, code: c, at: Date.now() }
     setInfo(i)
     return i
   }
   useEffect(() => {
-    if (!webauthnOK()) return
+    if (!auth && !webauthnOK()) return
     if (pending) check(pending).catch(e => setErr(passkeyError(e)))
     else setTimeout(() => ref.current?.focus(), 250)
   }, [])
@@ -338,9 +339,17 @@ export function DeviceLinkRedeemSheet({ close }) {
     let spent = false
     try {
       const i = info && info.code === c && Date.now() - info.at < CHALLENGE_FRESH_MS ? info : await check(c)
-      const credential = await createPasskey(i.options)
+      const credential = await (auth ? auth.createPasskey(i.options) : createPasskey(i.options))
       spent = true
-      const r = await post('/api/device-link/verify', { code: c, cid: i.cid, credential, name: deviceLabel() })
+      const body = { code: c, cid: i.cid, credential, name: deviceLabel() }
+      if (auth) {
+        const session = await auth.deviceVerify(body)
+        useStore.setState({ linkCode: null })
+        await auth.complete(session, { alwaysAsk: true, onConnected: close })
+        toast(t('Signed in as {0}', session.user.name))
+        return
+      }
+      const r = await post('/api/device-link/verify', body)
       const st = useStore.getState()
       useStore.setState({ linkCode: null })
       const same = st.user?.id === r.user.id
@@ -360,7 +369,7 @@ export function DeviceLinkRedeemSheet({ close }) {
       if (spent || e?.status) setInfo(null)
     } finally { setBusy(false) }
   }
-  if (!webauthnOK()) return <>
+  if (!auth && !webauthnOK()) return <>
     <h3>{t('Add this device')}</h3>
     <div className="muted small">{t('This browser cannot create passkeys, so it cannot be added with a code. Open the link in a browser that can.')}</div>
     <div style={{ height: 12 }} />
@@ -388,8 +397,8 @@ export function DeviceLinkRedeemSheet({ close }) {
         dir="ltr" style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
       {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
       <div style={{ height: 12 }} />
-      <Button type="submit" variant="primary" disabled={busy}>{t('Create passkey')}</Button>
+      <Button type="submit" variant="primary" disabled={busy} aria-busy={busy || undefined}>{auth && busy ? t('Checking…') : t('Create passkey')}</Button>
     </form>
   </>
 }
-export const openDeviceLinkRedeem = () => ui().openSheet(close => <DeviceLinkRedeemSheet close={close} />)
+export const openDeviceLinkRedeem = ({ auth } = {}) => ui().openSheet(close => <DeviceLinkRedeemSheet close={close} auth={auth} />)

@@ -13,6 +13,7 @@
  */
 import { fileURLToPath } from 'node:url';
 import { run } from './spawn.js';
+import builtin from './builtin.js';
 import claude from './claude.js';
 import codex from './codex.js';
 import anthropic from '../core/adapters/anthropic.js';
@@ -51,6 +52,6 @@ const fixture = {
    isConnected() keeps the Coach out of /api/config entirely. Codex is here too, and unlike
    the SDK its runtime is a CLI binary, so its absence shows up as a spawn error from check(). */
 // chatgpt exactly when config.PROVIDERS has its row (COACH_CHATGPT_PLAN=on, a preview).
-const ADAPTERS = { fixture, claude, codex, anthropic, openai, gemini, minimax, openrouter, compatible, ...(chatgptPlanOn() ? { chatgpt } : {}) };
+const ADAPTERS = { builtin, fixture, claude, codex, anthropic, openai, gemini, minimax, openrouter, compatible, ...(chatgptPlanOn() ? { chatgpt } : {}) };
 export const adapterFor = provider => ADAPTERS[provider] || null;
 export default ADAPTERS;

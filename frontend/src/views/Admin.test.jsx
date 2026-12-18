@@ -58,7 +58,25 @@ beforeEach(() => {
   mocks.answers = {
     '/api/admin/users': { users: [{ id: 'u1', name: 'Mallory', workouts: 2, lastSync: null, disabled: false }], invite_only: false },
     '/api/admin/invites': { invites: [] },
-    '/api/admin/audit': { rows: [] },
+    '/api/admin/overview': (() => {
+      const day = new Date().toISOString().slice(0, 10)
+      return {
+        generatedAt: Date.now(), range: { days: 30, from: day, to: day, bucket: 'day' },
+        users: { totalProfiles: 1, enabledProfiles: 1, disabledProfiles: 0, createdInRange: 0, syncedInRange: 0, series: [{ from: day, to: day, signups: 0 }] },
+        contacts: {},
+        training: { loggedWorkouts: 0, trainingProfiles: 0, series: [{ from: day, to: day, loggedWorkouts: 0, trainingProfiles: 0 }] },
+        subscriptions: { active: 0, activeTrials: 0, activeManualGrants: 0, expiringWithin7Days: 0, expiredRecords: 0, series: [{ from: day, to: day, activated: 0 }] },
+        payments: { recordedPayments: 0, available: false },
+        notifications: { delivered: 0, failed: 0, queued: 0 },
+        operations: { storageWritable: true, auditLoggingEnabled: true, adminDataViewEnabled: false },
+        overview: {
+          recentUsers: [], expiring: [], activity: [], payments: [],
+          revenue: { available: false, reason: 'No GymOn payment gateway is selected or configured.' },
+          totals: { totalProfiles: 1, enabledProfiles: 1, disabledProfiles: 0, activeProfiles: 0, inactiveProfiles: 1, newProfiles: 0, trainingNow: 0, activeSubscribers: 0, trialUsers: 0, expiredSubscriptions: 0, expiringWithin7Days: 0, recordedPayments: 0 },
+        },
+      }
+    })(),
+    '/api/admin/audit': { enabled: true, total: 0, retention: { days: 90 }, ip_mode: 'off', events: [] },
     '/api/admin/user': {
       user: { id: 'u1', name: 'Mallory', created: '2026-09-01T00:00:00Z', disabled: false, admin: false },
       unit: 'kg', lastSync: null, routines: [], bodyweight: [],
@@ -74,6 +92,7 @@ describe('Admin user drill-down', () => {
   it('opens a profile with malformed workout entries and still offers "Disable account"', async () => {
     const page = render(<Admin />)
     await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     const row = [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory'))
     expect(row).toBeTruthy()
     act(() => row.click())
@@ -92,6 +111,7 @@ describe('Admin user drill-down', () => {
   it('prepares a server-side snapshot and sends its one-use token only after both confirmations', async () => {
     const page = render(<Admin />)
     await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     const row = [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory'))
     act(() => row.click())
     const sheet = render(mocks.sheets[0](() => {}))
@@ -139,12 +159,14 @@ describe('Admin when the users cannot be loaded', () => {
     await settle()
     expect(page.querySelector('[role="alert"]')).toBeNull()
     expect(text(page)).toContain('1 users')
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     expect([...page.querySelectorAll('.item')].some(el => el.textContent.includes('Mallory'))).toBe(true)
   })
 
   it('a list that loaded stays up when a later update fails, marked as the last one', async () => {
     const page = render(<Admin />)
     await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     delete mocks.answers['/api/admin/users']
     const refresh = page.querySelector('[aria-label="refresh"]')
     act(() => refresh.click())
@@ -159,6 +181,7 @@ describe('Admin roles', () => {
   const openMallory = async () => {
     const page = render(<Admin />)
     await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     act(() => [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Mallory')).click())
     const sheet = render(mocks.sheets[0](() => {}))
     await settle()
@@ -169,8 +192,10 @@ describe('Admin roles', () => {
     mocks.answers['/api/admin/audit'] = { events: [], enabled: true, total: 0, retention: {} }
     const { page, buttons } = await openMallory()
     expect(buttons).toContain('Make admin')
-    expect(page.querySelector('[aria-label="clear log"]')).toBeTruthy()
     expect(page.textContent).toContain('owner')
+    act(() => page.querySelector('[data-nav-item="audit"]').click())
+    await settle()
+    expect(page.querySelector('[aria-label="clear log"]')).toBeTruthy()
   })
   it('an admin who is not the owner gets neither', async () => {
     mocks.answers['/api/admin/users'].users.push({ id: 'adm', name: 'Admin', admin: true, owner: false, workouts: 0 })
@@ -178,6 +203,8 @@ describe('Admin roles', () => {
     const { page, buttons } = await openMallory()
     expect(buttons).not.toContain('Make admin')
     expect(buttons).toContain('Disable account')
+    act(() => page.querySelector('[data-nav-item="audit"]').click())
+    await settle()
     expect(page.querySelector('[aria-label="clear log"]')).toBeNull()
   })
 })
@@ -204,47 +231,41 @@ describe('Admin back button', () => {
   })
 })
 
-describe('Admin page slider & standalone controls', () => {
-  it('switches between slider sections via tabs, arrows, and dots and filters users', async () => {
+describe('Admin sidebar navigation & standalone controls', () => {
+  it('removes section slider bars/scroll arrows and switches modules cleanly via sidebar', async () => {
     mocks.answers['/api/admin/users'].users.push({ id: 'u2', name: 'Devon', workouts: 4, lastSync: null, disabled: false })
     const admin = { id: 'adm_1', username: 'owneradmin', admin: true, owner: true, standalone: true, hasPassword: false, passkeyCount: 1 }
     const page = render(<Admin admin={admin} onLogout={() => {}} />)
     await settle()
 
-    const track = page.querySelector('.adm-slider-track')
-    expect(track.style.transform).toBe('translateX(-0%)')
-    expect(page.querySelector('[data-slide="users"]').classList.contains('active')).toBe(true)
+    expect(page.querySelector('.adm-slider-bar')).toBeNull()
+    expect(page.querySelector('.adm-slider-track')).toBeNull()
+    expect(page.querySelector('[data-slide-tab]')).toBeNull()
+    expect(page.querySelector('[aria-label="Next section"]')).toBeNull()
+    expect(page.querySelector('[aria-label="Previous section"]')).toBeNull()
+    expect(page.querySelector('[data-active-module="overview"]')).toBeTruthy()
 
-    // Filter users cleanly within the Users slide.
-    const filter = page.querySelector('input[aria-label="Filter users"]')
+    // Switch to Users via sidebar item and filter cleanly inside it.
+    act(() => page.querySelector('[data-nav-item="users"]').click())
+    const main = page.querySelector('[data-active-module="users"]')
+    expect(main).toBeTruthy()
+    const filter = page.querySelector('input[aria-label="Search users"]')
     act(() => {
       const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
       desc.set.call(filter, 'dev')
       filter.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(page.querySelectorAll('[data-slide="users"] .item').length).toBe(1)
-    expect(page.querySelector('[data-slide="users"] .item').textContent).toContain('Devon')
+    expect(main.querySelectorAll('.adm-user-list .item').length).toBe(1)
+    expect(main.querySelector('.adm-user-list .item').textContent).toContain('Devon')
 
-    // Slide next -> Invites & Portal Security section.
-    const nextBtn = page.querySelector('[aria-label="Next section"]')
-    act(() => nextBtn.click())
-    expect(track.style.transform).toBe('translateX(-100%)')
-    expect(page.querySelector('[data-slide="invites"]').classList.contains('active')).toBe(true)
-    expect(page.querySelector('[data-slide="invites"]').textContent).toContain('Passkey-only')
+    // Switch to Invites & Portal Auth.
+    act(() => page.querySelector('[data-nav-item="portal"]').click())
+    expect(page.querySelector('[data-active-module="portal"]').textContent).toContain('Passkey-only')
 
-    // Jump straight to Activity & Privacy tab. The new Notifications slide sits before Audit.
-    act(() => page.querySelector('[data-slide-tab="audit"]').click())
-    expect(track.style.transform).toBe('translateX(-400%)')
-    expect(page.querySelector('[data-slide="audit"]').classList.contains('active')).toBe(true)
-    expect(page.textContent).toContain('Page 5 of 6')
-
-    // Step back via Prev button -> Notifications, then Modules.
-    act(() => page.querySelector('[aria-label="Previous section"]').click())
-    expect(track.style.transform).toBe('translateX(-300%)')
-    expect(page.querySelector('[data-slide="notifications"]').classList.contains('active')).toBe(true)
-    act(() => page.querySelector('[aria-label="Previous section"]').click())
-    expect(track.style.transform).toBe('translateX(-200%)')
-    expect(page.querySelector('[data-slide="modules"]').classList.contains('active')).toBe(true)
+    // Switch to Audit & Privacy.
+    act(() => page.querySelector('[data-nav-item="audit"]').click())
+    await settle()
+    expect(page.querySelector('[data-active-module="audit"]').textContent).toContain('Activity log')
   })
 
   it('loads the analytics report from the protected backend and labels unavailable features honestly', async () => {
@@ -269,10 +290,10 @@ describe('Admin page slider & standalone controls', () => {
     }
     const page = render(<Admin admin={{ id: 'adm_1', username: 'owneradmin', admin: true, owner: true, standalone: true }} />)
     await settle()
-    act(() => page.querySelector('[data-slide-tab="analytics"]').click())
+    act(() => page.querySelector('[data-nav-item="analytics"]').click())
     await settle()
 
-    const analytics = page.querySelector('[data-slide="analytics"]')
+    const analytics = page.querySelector('[data-active-module="analytics"]')
     expect(analytics.textContent).toContain('Usage analytics')
     expect(analytics.textContent).toContain('12')
     expect(analytics.textContent).toContain('22')
@@ -281,5 +302,68 @@ describe('Admin page slider & standalone controls', () => {
     expect(analytics.textContent).toContain('Not implemented')
     expect(analytics.textContent).toContain('The portal uses one standalone admin credential')
     expect(analytics.textContent).not.toContain('Payment successful')
+  })
+
+  it('syncs section navigation with URL hash, sidebar filter, command palette, and mobile dock', async () => {
+    window.location.hash = '#/subscriptions'
+    try {
+      const page = render(<Admin admin={{ id: 'adm_1', username: 'owneradmin', admin: true, owner: true, standalone: true }} />)
+      await settle()
+      expect(page.querySelector('[data-active-module="subscriptions"]')).toBeTruthy()
+      expect(page.querySelector('.adm-crumb-hash').textContent).toBe('#/subscriptions')
+
+      // Filter sidebar modules to Analytics.
+      const navFilter = page.querySelector('input[aria-label="Filter navigation modules"]')
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(navFilter, 'analytic')
+        navFilter.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(page.querySelectorAll('[data-nav-item]').length).toBe(1)
+      act(() => page.querySelector('[data-nav-item="analytics"]').click())
+      await settle()
+      expect(window.location.hash).toBe('#/analytics')
+      expect(page.querySelector('[data-active-module="analytics"]')).toBeTruthy()
+
+      // Open quick jump modal and jump to Backups.
+      act(() => page.querySelector('[aria-label="Quick jump to section"]').click())
+      expect(page.querySelector('[role="dialog"]')).toBeTruthy()
+      act(() => page.querySelector('[data-cmd-item="backups"]').click())
+      await settle()
+      expect(page.querySelector('[data-active-module="backups"]')).toBeTruthy()
+      expect(window.location.hash).toBe('#/backups')
+
+      // Mobile dock quick jump & browser hashchange back-nav.
+      act(() => page.querySelector('[data-dock-item="users"]').click())
+      expect(window.location.hash).toBe('#/users')
+      expect(page.querySelector('[data-active-module="users"]')).toBeTruthy()
+      const filterRows = [...page.querySelectorAll('.adm-user-filter-row')]
+      expect(filterRows.length).toBe(4)
+      expect(filterRows.every(row => row.querySelectorAll('.adm-user-filter-chips .chip').length >= 4)).toBe(true)
+
+      // Redesigned 3-line drawer toggle opens drawer, and one-finger swipe down dismisses it.
+      const toggle = page.querySelector('.adm-drawer-toggle')
+      expect(toggle.querySelectorAll('.adm-menu-svg path')).toHaveLength(3)
+      const drawer = page.querySelector('aside.adm-drawer')
+      act(() => toggle.click())
+      expect(drawer.className).toContain('open')
+      act(() => {
+        const start = new Event('touchstart', { bubbles: true })
+        start.touches = [{ clientY: 120 }]
+        drawer.dispatchEvent(start)
+        const end = new Event('touchend', { bubbles: true })
+        end.changedTouches = [{ clientY: 220 }]
+        drawer.dispatchEvent(end)
+      })
+      expect(drawer.className).not.toContain('open')
+
+      act(() => {
+        window.location.hash = '#/overview'
+        window.dispatchEvent(new Event('hashchange'))
+      })
+      await settle()
+      expect(page.querySelector('[data-active-module="overview"]')).toBeTruthy()
+    } finally {
+      window.location.hash = ''
+    }
   })
 })

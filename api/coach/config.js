@@ -50,6 +50,7 @@ export const COACH_DISABLED = /^(1|true|yes|on)$/i.test(process.env.COACH_DISABL
 // providers arrive with their adapters; this PR ships only the in-repo fixture, so an instance
 // can be exercised end to end without an AI account.
 export const PROVIDERS = {
+  builtin: { label: 'Built-in Free Coach (Local)', runtime: 'Built-in', apiKeyEnv: null, oauthEnv: null },
   fixture: { label: 'Fixture (testing)', runtime: 'Fixture', apiKeyEnv: null, oauthEnv: null },
   // `apiKeyEnv` / `oauthEnv` name the variable jobEnv injects the credential as; the runtime
   // reads it from its environment and from nothing else, which is what makes the sanitised env
@@ -79,8 +80,8 @@ export const PROVIDERS = {
 };
 
 const DEFAULTS = {
-  enabled: false,
-  provider: 'fixture',
+  enabled: true,
+  provider: 'builtin',
   authMode: 'instance',                              // 'instance' | 'profile'
   // Everything a provider owns is keyed by provider, so switching between them never throws
   // a key away — the one that was pasted for Anthropic is still there when you come back.
@@ -251,7 +252,7 @@ export const SHARED_ACCOUNT_REFUSAL =
  */
 export function credentialFor(uid) {
   const cfg = load();
-  if (cfg.provider === 'fixture') return { ok: true, auth: null, mode: cfg.authMode };
+  if (cfg.provider === 'fixture' || cfg.provider === 'builtin') return { ok: true, auth: null, mode: cfg.authMode };
 
   if (cfg.authMode === 'profile') {
     const rec = loadProfileAuth(uid);
@@ -290,7 +291,7 @@ export const isPersonalCredential = type => type === 'cli-token' || type === 'oa
 export function bindInstanceCredential(uid) {
   const cfg = load();
   const rec = authFor(cfg);
-  if (cfg.authMode === 'instance' && !boundUidFor(cfg) && cfg.provider !== 'fixture' && rec && isPersonalCredential(rec.type)) {
+  if (cfg.authMode === 'instance' && !boundUidFor(cfg) && cfg.provider !== 'fixture' && cfg.provider !== 'builtin' && rec && isPersonalCredential(rec.type)) {
     save({ boundUid: { ...cfg.boundUid, [cfg.provider]: uid } });
   }
 }
@@ -312,7 +313,7 @@ export function accountFor(uid) {
 
 /* ---------- derived state ---------- */
 
-export const providerMeta = cfg => PROVIDERS[(cfg || load()).provider] || PROVIDERS.fixture;
+export const providerMeta = cfg => PROVIDERS[(cfg || load()).provider] || PROVIDERS.builtin;
 
 /** Is the feature switched on at all (before asking whether it can reach a model)? */
 export function isEnabled() {
@@ -326,7 +327,7 @@ export function isEnabled() {
 export function isConnected() {
   const cfg = load();
   if (!isEnabled()) return false;
-  if (cfg.provider === 'fixture') return true;
+  if (cfg.provider === 'fixture' || cfg.provider === 'builtin') return true;
   if (cfg.authMode === 'profile') return true;
   const rec = authFor(cfg);
   if (!rec) return !!providerMeta(cfg).keyOptional && !!baseUrlFor(cfg.provider, cfg);

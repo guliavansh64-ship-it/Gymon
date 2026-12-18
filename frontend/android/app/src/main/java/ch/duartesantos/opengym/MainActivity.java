@@ -1,15 +1,32 @@
 package ch.duartesantos.opengym;
 
+import android.app.ActivityManager;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Outline;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
 import com.getcapacitor.WebViewListener;
+import com.getcapacitor.annotation.CapacitorPlugin;
 
 public class MainActivity extends BridgeActivity {
     // How much of the status bar (or the camera cutout) and of the navigation bar lies over the
@@ -21,6 +38,25 @@ public class MainActivity extends BridgeActivity {
     private int barBottomPx = -1;
     // How much of the page the soft keyboard covers, in CSS pixels; 0 while it is down.
     private float keyboard = 0;
+
+    private static final int SPLASH_BG_COLOR = 0xFF0C0E12;
+    private static final long SPLASH_FADE_MS = 180L;
+    private static final long SPLASH_SAFETY_TIMEOUT_MS = 3500L;
+    private View splashOverlay;
+    private boolean splashHidden = false;
+    private final Handler splashHandler = new Handler(Looper.getMainLooper());
+    private final Runnable splashSafetyHide = this::hideSplashOverlay;
+
+    @CapacitorPlugin(name = "GymonSplash")
+    public static class GymonSplashPlugin extends Plugin {
+        @PluginMethod
+        public void hide(PluginCall call) {
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).hideSplashOverlay();
+            }
+            call.resolve();
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -39,22 +75,127 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NudgeCheckPlugin.class);
         registerPlugin(GymReminderPlugin.class);
         registerPlugin(AppIconPlugin.class);
+        registerPlugin(GymonSplashPlugin.class);
         registerPlugin(NfcTagsPlugin.class);
         registerPlugin(WidgetBridgePlugin.class);
         registerPlugin(WatchBridgePlugin.class);
         registerPlugin(OrientationPlugin.class);
         registerPlugin(ReminderSoundPlugin.class);
+        registerPlugin(PasskeyPlugin.class);
         // Text size "Like the phone": the system font scale goes to the page, not to the WebView's zoom.
         registerPlugin(TextScalePlugin.class);
         // Settings → Screen orientation (#821), before the first frame: no turn on the way in.
         OrientationPlugin.applySaved(this);
         super.onCreate(savedInstanceState);
+        // Android WebView does not expose WebAuthn by default. On supported system WebViews,
+        // route navigator.credentials.create/get through Android Credential Manager so the
+        // website's registered passkeys work in the app too. The site must associate this app
+        // with its RP_ID using /.well-known/assetlinks.json (see docs/MOBILE.md).
+        WebView authWebView = getBridge() == null ? null : getBridge().getWebView();
+        if (authWebView != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+            WebSettingsCompat.setWebAuthenticationSupport(
+                authWebView.getSettings(), WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP
+            );
+        }
         // After super: BridgeActivity swaps the splash theme for the app's own there, and the
         // overlay has to go on top of that one (AccentTheme.java, #980).
         AccentTheme.apply(this);
+        String activeLogo = SeasonalLogo.resolveCurrentId();
+        AppIconPlugin.queueSeasonal(this, activeLogo);
+        applySeasonalTaskDescription(activeLogo);
+        attachSeasonalSplash(activeLogo);
         passSystemBarsToPage();
         stopOverscrollStretch();
         hideScrollbars();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        String activeLogo = SeasonalLogo.resolveCurrentId();
+        AppIconPlugin.queueSeasonal(this, activeLogo);
+        applySeasonalTaskDescription(activeLogo);
+    }
+
+    @Override
+    public void onStop() {
+        AppIconPlugin.applyPendingIfAny(this);
+        super.onStop();
+    }
+
+    @Override
+    public void onDestroy() {
+        splashHandler.removeCallbacks(splashSafetyHide);
+        if (splashOverlay != null) splashOverlay.animate().cancel();
+        super.onDestroy();
+    }
+
+    private void applySeasonalTaskDescription(String activeLogo) {
+        int resId = SeasonalLogo.drawableResId(this, activeLogo);
+        String label = getString(R.string.title_activity_main);
+        if (Build.VERSION.SDK_INT >= 28) {
+            setTaskDescription(new ActivityManager.TaskDescription(label, resId, SPLASH_BG_COLOR));
+            return;
+        }
+        Bitmap bm = BitmapFactory.decodeResource(getResources(), resId);
+        if (bm != null) setTaskDescription(new ActivityManager.TaskDescription(label, bm, SPLASH_BG_COLOR));
+    }
+
+    private void attachSeasonalSplash(String activeLogo) {
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content == null) return;
+        float density = getResources().getDisplayMetrics().density;
+        int sizePx = Math.round(152f * density);
+        final float radiusPx = sizePx / 2f;
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(SPLASH_BG_COLOR);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        ImageView logoView = new ImageView(this);
+        logoView.setImageResource(SeasonalLogo.drawableResId(this, activeLogo));
+        logoView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logoView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        logoView.setClipToOutline(true);
+
+        overlay.addView(logoView, new FrameLayout.LayoutParams(sizePx, sizePx, Gravity.CENTER));
+        content.addView(overlay, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        splashOverlay = overlay;
+        splashHidden = false;
+        splashHandler.postDelayed(splashSafetyHide, SPLASH_SAFETY_TIMEOUT_MS);
+    }
+
+    void hideSplashOverlay() {
+        runOnUiThread(() -> {
+            if (splashHidden) return;
+            splashHidden = true;
+            splashHandler.removeCallbacks(splashSafetyHide);
+            final View overlay = splashOverlay;
+            if (overlay == null) return;
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(SPLASH_FADE_MS)
+                .withEndAction(() -> removeSplashView(overlay))
+                .start();
+        });
+    }
+
+    private void removeSplashView(View overlay) {
+        if (overlay.getParent() instanceof ViewGroup) {
+            ((ViewGroup) overlay.getParent()).removeView(overlay);
+        }
+        if (splashOverlay == overlay) {
+            splashOverlay = null;
+        }
     }
 
     /**

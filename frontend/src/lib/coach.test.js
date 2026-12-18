@@ -7,6 +7,7 @@ import {
   CHANGE_TYPES, SNAPSHOT_MAX, LOG_MAX, CONSENT_VERSION
 } from './coach.js'
 import { registerCustom } from './exercises.js'
+import { setOfflineBuild } from './build-caps.js'
 
 // The two runtimes share no build step, so the client's copy of the fingerprint logic is
 // checked against the server's actual source rather than against a transcribed expectation.
@@ -41,16 +42,27 @@ describe('gating', () => {
     expect(coachAvailable({ coach: { enabled: true } }, null)).toBe(false)
   })
 
-  it('is off in the mobile build until a mode is chosen in Settings', () => {
-    expect(coachAvailable(null, null, { mobile: true })).toBe(false)
+  it('enables the built-in Coach on mobile by default unless explicitly off or server-unpaired', () => {
+    expect(coachAvailable(null, null, { mobile: true })).toBe(true)
+    expect(coachAvailable(null, null, { mobile: true, coachMode: 'builtin' })).toBe(true)
+    expect(coachAvailable({ coach: { enabled: false } }, { id: 'u' }, { mobile: true, coachMode: 'builtin' })).toBe(true)
     expect(coachAvailable(null, null, { mobile: true, coachMode: 'off' })).toBe(false)
-    // Only its own key makes a local-only phone eligible; "server" without a pairing is nothing.
+    expect(coachAvailable({ coach: { enabled: true } }, { id: 'u' }, { mobile: true, coachMode: 'off' })).toBe(false)
+    // "server" without a paired user is not eligible; BYOK is always eligible.
     expect(coachAvailable(null, null, { mobile: true, coachMode: 'server' })).toBe(false)
     expect(coachAvailable(null, null, { mobile: true, coachMode: 'byok' })).toBe(true)
+    setOfflineBuild(true)
+    try {
+      expect(coachAvailable(null, null, { mobile: true, coachMode: 'builtin' })).toBe(false)
+      expect(coachAvailable({ coach: { enabled: true } }, { id: 'u' }, { mobile: true, coachMode: 'server' })).toBe(false)
+    } finally {
+      setOfflineBuild(false)
+    }
   })
 
   it('a phone paired to a server takes the web rule — the server must offer the Coach', () => {
     expect(coachAvailable({ coach: { enabled: true } }, { id: 'u' }, { mobile: true })).toBe(true)
+    expect(coachAvailable({ coach: { enabled: false } }, { id: 'u' }, { mobile: true })).toBe(false)
     expect(coachAvailable({ coach: { enabled: true } }, { id: 'u' }, { mobile: true, coachMode: 'server' })).toBe(true)
     expect(coachAvailable({}, { id: 'u' }, { mobile: true, coachMode: 'server' })).toBe(false)
     expect(coachAvailable({ coach: { enabled: true } }, null, { mobile: true, coachMode: 'server' })).toBe(false)

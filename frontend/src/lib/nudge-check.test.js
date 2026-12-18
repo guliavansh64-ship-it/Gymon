@@ -16,6 +16,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import { nudgeCheckPlan, idsToCancel, armNudgeCheck, _resetNudgeCheck } from './nudge-check.js'
+import { setActiveEmbeddedSession } from './android-embedded-server.js'
 
 const at = (iso, hhmm) => new Date(`${iso}T${hhmm}:00`)
 const n = (id, iso, hhmm) => ({ id, title: 'x', body: 'y', schedule: { at: at(iso, hhmm), allowWhileIdle: true } })
@@ -86,5 +87,15 @@ describe('armNudgeCheck', () => {
   it('a native shell without the plugin goes without the check, quietly', async () => {
     mocks.arm.mockRejectedValueOnce(new Error('"NudgeCheck" plugin is not implemented on ios'))
     expect(await armNudgeCheck(S(), scheduled, NOW)).toBe(false)
+  })
+  it('disarms instead of polling localhost when using an embedded Android session', async () => {
+    setActiveEmbeddedSession('local_emb_u1.0.abc')
+    try {
+      expect(await armNudgeCheck(S(), scheduled, NOW)).toBe(false)
+      expect(mocks.disarm).toHaveBeenCalledTimes(1)
+      expect(mocks.arm).not.toHaveBeenCalled()
+    } finally {
+      setActiveEmbeddedSession(null)
+    }
   })
 })

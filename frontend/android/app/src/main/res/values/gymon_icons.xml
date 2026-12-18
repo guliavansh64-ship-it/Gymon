@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by scripts/generate-gymon-icons.mjs: behind each seasonal launcher icon. -->
+<resources>
+    <color name="gymon_splash_background">#0c0e12</color>
+    <color name="ic_gymon_christmas_background">#0c0e12</color>
+    <color name="ic_gymon_new_year_background">#0c0e12</color>
+    <color name="ic_gymon_valentines_day_background">#0c0e12</color>
+    <color name="ic_gymon_independence_day_background">#0c0e12</color>
+    <color name="ic_gymon_halloween_background">#0c0e12</color>
+    <color name="ic_gymon_eid_background">#0c0e12</color>
+    <color name="ic_gymon_mahashivratri_background">#0c0e12</color>
+    <color name="ic_gymon_holi_background">#0c0e12</color>
+    <color name="ic_gymon_raksha_bandhan_background">#0c0e12</color>
+    <color name="ic_gymon_ganesh_chaturthi_background">#0c0e12</color>
+    <color name="ic_gymon_navratri_background">#0c0e12</color>
+    <color name="ic_gymon_diwali_background">#0c0e12</color>
+    <color name="ic_gymon_winter_background">#0c0e12</color>
+    <color name="ic_gymon_summer_background">#0c0e12</color>
+    <color name="ic_gymon_monsoon_background">#0c0e12</color>
+</resources>

@@ -33,9 +33,11 @@ async function startServer(t, env = {}) {
   fs.writeFileSync(path.join(dataDir, 'coach.json'), JSON.stringify({ enabled: true, provider: 'fixture' }));
   // MEDIA_UPLOADS=0: the answers below are compared whole, and they are about the login flags
   // and the Coach block. The public media block has its own tests in server-media.test.js.
+  const spawnEnv = { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', INVITE_ONLY: '1', ALLOW_GUEST: '0', COACH_DISABLED: '', MEDIA_UPLOADS: '0', PASSWORD_LOGIN: '', ...env };
+  if (spawnEnv.PASSWORD_LOGIN === undefined) delete spawnEnv.PASSWORD_LOGIN;
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', INVITE_ONLY: '1', ALLOW_GUEST: '0', COACH_DISABLED: '', MEDIA_UPLOADS: '0', ...env }
+    env: spawnEnv
   });
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   let log = '';
@@ -129,4 +131,10 @@ test('GET /api/config: DEFAULT_LANG is public when set, absent when unset or mal
 
   const unset = await startServer(t, { DEFAULT_LANG: '' });
   assert.equal('default_lang' in await fetch(`${unset.api}/api/config`).then(r => r.json()), false);
+});
+
+test('GET /api/config: PASSWORD_LOGIN defaults to enabled when env var is omitted', async t => {
+  const h = await startServer(t, { PASSWORD_LOGIN: undefined });
+  const anon = await fetch(`${h.api}/api/config`).then(r => r.json());
+  assert.equal(anon.password_login, true);
 });

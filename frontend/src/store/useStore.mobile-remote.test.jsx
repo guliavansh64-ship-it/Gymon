@@ -264,6 +264,18 @@ describe('a phone an earlier version already unpaired', () => {
     expect(useStore.getState().sync.status).toBe('auth')
   })
 
+  it('stays in the app when the pairing file is gone too: an account is not a first launch', async () => {
+    zombiePhone(week())
+    h.files.delete('DATA/opengym-remote.json')
+    localStorage.removeItem('gym_guest')
+    const useStore = await freshStore()
+    await useStore.getState().boot()
+
+    expect(useStore.getState().needsMobileOnboarding).toBe(false)
+    expect(useStore.getState().permSteps).toBe(false)
+    expect(useStore.getState().sync).toMatchObject({ status: 'auth', lastError: { status: 0, code: 'not-paired' } })
+  })
+
   it('pairing it again with the same account merges the week, the routine edits and the settings — no question asked', async () => {
     zombiePhone(week())
     const useStore = await freshStore()
@@ -505,6 +517,7 @@ describe('the file mirror never brings back a copy that is not this account\'s l
     localStorage.clear()
     const local = { ...clone(DEF), _ts: Date.now(), workouts: [workout('mine', '2026-09-20')] }
     localStorage.setItem('gym_state_v1', JSON.stringify(local))
+    localStorage.setItem('gym_local_chosen', '1')
     h.files.set('DATA/opengym-remote.json', JSON.stringify({ mode: 'local' }))
     h.files.set('DATA/opengym-state.json', JSON.stringify(local))
     let useStore = await freshStore()
@@ -613,6 +626,10 @@ describe('the first-start permission steps (views/PermissionSteps.jsx)', () => {
     await useStore.getState().boot()
     expect(useStore.getState().needsMobileOnboarding).toBe(true)
     expect(useStore.getState().permSteps).toBe(false)
+    // Nothing is a guest until "Use on this device" is tapped (App.jsx shows the choice before
+    // the sign-in screen for exactly this reason).
+    expect(useStore.getState().isGuest()).toBe(false)
+    expect(useStore.getState().guestEntryConfirmed).toBe(false)
     return useStore
   }
 
@@ -620,6 +637,8 @@ describe('the first-start permission steps (views/PermissionSteps.jsx)', () => {
     const useStore = await firstLaunch()
     await useStore.getState().chooseLocalMode()
     expect(useStore.getState().needsMobileOnboarding).toBe(false)
+    expect(useStore.getState().isGuest()).toBe(true)
+    expect(useStore.getState().guestEntryConfirmed).toBe(true)
     expect(useStore.getState().permSteps).toBe(true)
     useStore.getState().finishPermSteps()
     expect(useStore.getState().permSteps).toBe(false)
@@ -631,5 +650,65 @@ describe('the first-start permission steps (views/PermissionSteps.jsx)', () => {
     await useStore.getState().connectToServer('gym.example.com', 'ABCD2345', vi.fn(async () => false))
     expect(useStore.getState().needsMobileOnboarding).toBe(false)
     expect(useStore.getState().permSteps).toBe(true)
+  })
+
+  it('persists the verified Android session before entering Home and restores it at boot', async () => {
+    const useStore = await firstLaunch()
+    serverWith(SERVER_STATE)
+    const session = { token: 'TOKEN-APP', user: USER }
+    h.refuse.add('opengym-remote.json')
+    await expect(useStore.getState().completeMobileSignIn(BASE, session)).rejects.toThrow('No space left on device')
+    expect(useStore.getState().user).toBeNull()
+    h.refuse.clear()
+    await useStore.getState().completeMobileSignIn(BASE, session)
+    expect(useStore.getState()).toMatchObject({ user: USER, needsMobileOnboarding: false, permSteps: false })
+    expect(JSON.parse(h.files.get('DATA/opengym-remote.json'))).toEqual({ mode: 'remote', base: BASE, ...session })
+    localStorage.clear()
+    const restarted = await freshStore()
+    await restarted.getState().boot()
+    expect(restarted.getState().user.id).toBe(USER.id)
+    expect(h.calls).toContainEqual(expect.objectContaining({ url: BASE + '/api/me', auth: 'Bearer TOKEN-APP' }))
+  })
+
+  it('asks a phone that holds data but never chose a mode, and keeps that data when it picks local', async () => {
+    h.files.clear(); localStorage.clear()
+    const S = { ...clone(DEF), workouts: [workout('w1', '2026-09-10')] }
+    localStorage.setItem('gym_state_v1', JSON.stringify(S))
+    const useStore = await freshStore()
+    await useStore.getState().boot()
+
+    expect(useStore.getState().needsMobileOnboarding).toBe(true)
+    expect(useStore.getState().isGuest()).toBe(false)
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1'])
+
+    await useStore.getState().chooseLocalMode()
+    expect(useStore.getState().needsMobileOnboarding).toBe(false)
+    expect(useStore.getState().isGuest()).toBe(true)
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1'])
+    expect(localStorage.getItem('gym_local_chosen')).toBe('1')
+  })
+
+  it('asks once more on a phone whose local file was written without a choice, then remembers the tap', async () => {
+    h.files.clear(); localStorage.clear()
+    const S = { ...clone(DEF), workouts: [workout('w1', '2026-09-10')] }
+    localStorage.setItem('gym_state_v1', JSON.stringify(S))
+    localStorage.setItem('gym_guest', '1')          // the old boot entered guest mode by itself
+    h.files.set('DATA/opengym-remote.json', JSON.stringify({ mode: 'local' }))
+    h.files.set('DATA/opengym-state.json', JSON.stringify(S))
+    let useStore = await freshStore()
+    await useStore.getState().boot()
+
+    expect(useStore.getState().needsMobileOnboarding).toBe(true)
+    expect(useStore.getState().isGuest()).toBe(false)
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1'])
+
+    await useStore.getState().chooseLocalMode()
+    expect(localStorage.getItem('gym_local_chosen')).toBe('1')
+
+    useStore = await freshStore()
+    await useStore.getState().boot()
+    expect(useStore.getState().needsMobileOnboarding).toBe(false)
+    expect(useStore.getState().isGuest()).toBe(true)
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1'])
   })
 })

@@ -44,7 +44,7 @@ describe('the Halloween window', () => {
   })
 })
 
-describe('the choice', () => {
+describe('the locked calendar behaviour', () => {
   const oct = local(2026, 10, 25), may = local(2026, 5, 3)
   it('absent, or a value it does not know, reads as Auto', () => {
     expect(seasonChoice({}, 'halloween')).toBe('auto')
@@ -52,15 +52,16 @@ describe('the choice', () => {
     expect(themeOn({}, 'halloween', oct)).toBe(true)
     expect(themeOn({}, 'halloween', may)).toBe(false)
   })
-  it('On shows it all year, Off never', () => {
-    expect(themeOn({ seasonal: { halloween: 'on' } }, 'halloween', may)).toBe(true)
-    expect(themeOn({ seasonal: { halloween: 'off' } }, 'halloween', oct)).toBe(false)
-    expect(activeSeason({ seasonal: { halloween: 'off' } }, oct)).toBe(null)
+  it('ignores On/Off overrides and seasonal module off when branding is locked', () => {
+    expect(themeOn({ seasonal: { halloween: 'on' } }, 'halloween', may)).toBe(false)
+    expect(themeOn({ seasonal: { halloween: 'off' } }, 'halloween', oct)).toBe(true)
+    expect(activeSeason({ seasonal: { halloween: 'off' } }, oct)).toBe('halloween')
+    expect(activeSeason({ modules: { seasonal: false } }, oct)).toBe('halloween')
     expect(activeSeason({}, oct)).toBe('halloween')
   })
-  it('the colours stand in for the accent only while the theme shows, and only when chosen', () => {
+  it('seasonAccent stays null when locked because accents follow gymon-logos automatically', () => {
     expect(seasonAccent({}, oct)).toBe(null)
-    expect(seasonAccent({ seasonal: { halloweenColors: true } }, oct)).toBe('orange')
+    expect(seasonAccent({ seasonal: { halloweenColors: true } }, oct)).toBe(null)
     expect(seasonAccent({ seasonal: { halloweenColors: true } }, may)).toBe(null)
     expect(seasonAccent({ seasonal: { halloween: 'off', halloweenColors: true } }, oct)).toBe(null)
   })
@@ -72,7 +73,7 @@ describe('during workouts', () => {
     expect(seasonInWorkout({}, oct)).toBe(true)
     expect(seasonInWorkout({ seasonal: { halloweenWorkout: false } }, oct)).toBe(false)
     expect(seasonInWorkout({}, may)).toBe(false)
-    expect(seasonInWorkout({ seasonal: { halloween: 'off' } }, oct)).toBe(false)
+    expect(seasonInWorkout({ seasonal: { halloween: 'off' } }, oct)).toBe(true)
   })
 })
 
@@ -142,17 +143,17 @@ describe('the Christmas window', () => {
     expect(activeSeason({}, local(2027, 1, 1, 0, 0))).toBe(null)
   })
 
-  it('Auto, On and Off, and the festive colours only when chosen', () => {
+  it('follows December strictly and keeps workout comfort toggle working when locked', () => {
     const dec = local(2026, 12, 5), jul = local(2027, 7, 4)
     expect(themeOn({}, 'christmas', dec)).toBe(true)
-    expect(themeOn({ seasonal: { christmas: 'off' } }, 'christmas', dec)).toBe(false)
-    expect(activeSeason({ seasonal: { christmas: 'off' } }, dec)).toBe(null)
+    expect(themeOn({ seasonal: { christmas: 'off' } }, 'christmas', dec)).toBe(true)
+    expect(activeSeason({ seasonal: { christmas: 'off' } }, dec)).toBe('christmas')
+    expect(activeSeason({ modules: { seasonal: false } }, dec)).toBe('christmas')
     // hidden outside December every year: On cannot bring it back in July (v1.4.5)
     expect(themeOn({ seasonal: { christmas: 'on' } }, 'christmas', jul)).toBe(false)
     expect(seasonAccent({}, dec)).toBe(null)
-    expect(seasonAccent({ seasonal: { christmasColors: true } }, dec)).toBe('red')
+    expect(seasonAccent({ seasonal: { christmasColors: true } }, dec)).toBe(null)
     expect(seasonAccent({ seasonal: { christmasColors: true } }, jul)).toBe(null)
-    // Halloween's colours chosen in October do not leak into December
     expect(seasonAccent({ seasonal: { halloweenColors: true } }, dec)).toBe(null)
     expect(seasonInWorkout({}, dec)).toBe(true)
     expect(seasonInWorkout({ seasonal: { christmasWorkout: false } }, dec)).toBe(false)

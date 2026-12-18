@@ -135,6 +135,19 @@ if (kind === 'adapt') {
   out({ coach_contract: 1, summary: `For ${en.name || en.id}: ${changes.length} change(s).`, changes: changes.filter(c => (P.today.entries[c.entry]?.sets || []).some(s => !s.warmup && !s.done)) });
 }
 
+// ask: answer in plain words without a review change-set so validateAsk passes cleanly
+if (kind === 'ask') {
+  const q = String(P.question || '').trim();
+  const workouts = (P.window?.workouts || []).length;
+  const todayCount = (P.today?.entries || []).length;
+  out({
+    coach_contract: 1,
+    answer: q
+      ? `Fixture answer for "${q.slice(0, 120)}": based on ${workouts} recent session(s)${todayCount ? ` and ${todayCount} exercise(s) in today's session` : ''}, keep controlled reps, rest 90-120 seconds between sets, and progress gradually.`
+      : 'Fixture answer: keep controlled reps, rest 90-120 seconds between sets, and progress gradually.'
+  });
+}
+
 // review
 const routine = (P.plan?.routines || [])[0];
 const first = routine?.ex?.[0];

@@ -47,6 +47,21 @@ describe('api()', () => {
       })
     } finally { globalThis.fetch = original }
   })
+
+  it('announces a maintenance response so an already-open app can show the maintenance screen', async () => {
+    const original = globalThis.fetch
+    const onMaintenance = vi.fn()
+    window.addEventListener('gymon:maintenance', onMaintenance)
+    globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({ error: 'Planned work', code: 'maintenance' }) })
+    try {
+      await expect(api('/api/data')).rejects.toMatchObject({ status: 503, data: { code: 'maintenance' } })
+      expect(onMaintenance).toHaveBeenCalledTimes(1)
+      expect(onMaintenance.mock.calls[0][0].detail.message).toBe('Planned work')
+    } finally {
+      window.removeEventListener('gymon:maintenance', onMaintenance)
+      globalThis.fetch = original
+    }
+  })
 })
 
 // Every API route answers JSON. A 2xx that is not JSON is somebody else answering — Capacitor's

@@ -70,13 +70,19 @@ describe('Admin without ADMIN_DATA_VIEW', () => {
   it('says why there is no training data, and a running session shows no routine', async () => {
     const page = render(<Admin />)
     await settle()
+    act(() => page.querySelector('[data-nav-item="audit"]').click())
+    await settle()
     expect(page.textContent).toContain('readable on disk, not in the app')
+    act(() => page.querySelector('[data-nav-item="users"]').click())
+    await settle()
     expect(page.textContent).toContain('training now')
     expect(page.textContent).not.toContain('undefined')
   })
 
   it('the drill-down is counts, storage and roles, no history, no download', async () => {
     const page = render(<Admin />)
+    await settle()
+    act(() => page.querySelector('[data-nav-item="users"]').click())
     await settle()
     act(() => [...page.querySelectorAll('.item')].find(el => el.textContent.includes('Lea')).click())
     const sheet = render(mocks.sheets[0](() => {}))
@@ -100,6 +106,8 @@ describe('Gyms card', () => {
   it('lists gyms with staff and counts, and adds a trainer', async () => {
     const page = render(<Admin />)
     await settle()
+    act(() => page.querySelector('[data-nav-item="modules"]').click())
+    await settle()
     expect(page.textContent).toContain('FitBox')
     expect(page.textContent).toContain('4 members')
     expect(page.textContent).toContain('Marco · trainer')
@@ -113,6 +121,8 @@ describe('Gyms card', () => {
   it('is not there without TRAINERS', async () => {
     mocks.answers['/api/admin/users'].trainers = false
     const page = render(<Admin />)
+    await settle()
+    act(() => page.querySelector('[data-nav-item="modules"]').click())
     await settle()
     expect(page.textContent).not.toContain('New gym')
   })

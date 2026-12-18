@@ -53,6 +53,7 @@ async function localPhone() {
   h.files.set('DATA/opengym-state.json', JSON.stringify(S))
   localStorage.setItem('gym_state_v1', JSON.stringify(S))
   localStorage.setItem('gym_guest', '1')
+  localStorage.setItem('gym_local_chosen', '1')
   return S
 }
 

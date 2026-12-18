@@ -1,0 +1,15 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.gymon.app",
+      "sha256_cert_fingerprints": [
+        "53:2A:F0:BB:66:79:83:15:36:91:07:46:5B:75:50:6C:94:0B:D3:97:3B:96:1B:04:97:BF:11:3A:A6:8D:6A:2A"
+      ]
+    }
+  }
+]

@@ -64,8 +64,8 @@
             android:name=".IconLight"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_light"
-            android:roundIcon="@mipmap/ic_launcher_light_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -78,8 +78,8 @@
             android:name=".IconMono"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_mono"
-            android:roundIcon="@mipmap/ic_launcher_mono_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -92,8 +92,8 @@
             android:name=".IconNeon"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_neon"
-            android:roundIcon="@mipmap/ic_launcher_neon_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -106,8 +106,8 @@
             android:name=".IconSky"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_sky"
-            android:roundIcon="@mipmap/ic_launcher_sky_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -120,8 +120,8 @@
             android:name=".IconOrange"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_orange"
-            android:roundIcon="@mipmap/ic_launcher_orange_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -134,8 +134,8 @@
             android:name=".IconPink"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_pink"
-            android:roundIcon="@mipmap/ic_launcher_pink_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -148,8 +148,8 @@
             android:name=".IconViolet"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_violet"
-            android:roundIcon="@mipmap/ic_launcher_violet_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -162,8 +162,8 @@
             android:name=".IconHalloween"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_halloween"
-            android:roundIcon="@mipmap/ic_launcher_halloween_round"
+            android:icon="@mipmap/ic_gymon_halloween"
+            android:roundIcon="@mipmap/ic_gymon_halloween_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -176,8 +176,220 @@
             android:name=".IconChristmas"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_christmas"
-            android:roundIcon="@mipmap/ic_launcher_christmas_round"
+            android:icon="@mipmap/ic_gymon_christmas"
+            android:roundIcon="@mipmap/ic_gymon_christmas_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <!-- Seasonal & festival GymOn launcher aliases (SeasonalLogo / AppIconPlugin). -->
+        <activity-alias
+            android:name=".IconGymonChristmas"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_christmas"
+            android:roundIcon="@mipmap/ic_gymon_christmas_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonNewYear"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_new_year"
+            android:roundIcon="@mipmap/ic_gymon_new_year_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonValentinesDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_valentines_day"
+            android:roundIcon="@mipmap/ic_gymon_valentines_day_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonIndependenceDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_independence_day"
+            android:roundIcon="@mipmap/ic_gymon_independence_day_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonHalloween"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_halloween"
+            android:roundIcon="@mipmap/ic_gymon_halloween_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonEid"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_eid"
+            android:roundIcon="@mipmap/ic_gymon_eid_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonMahashivratri"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_mahashivratri"
+            android:roundIcon="@mipmap/ic_gymon_mahashivratri_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonHoli"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_holi"
+            android:roundIcon="@mipmap/ic_gymon_holi_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonRakshaBandhan"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_raksha_bandhan"
+            android:roundIcon="@mipmap/ic_gymon_raksha_bandhan_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonGaneshChaturthi"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_ganesh_chaturthi"
+            android:roundIcon="@mipmap/ic_gymon_ganesh_chaturthi_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonNavratri"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_navratri"
+            android:roundIcon="@mipmap/ic_gymon_navratri_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonDiwali"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_diwali"
+            android:roundIcon="@mipmap/ic_gymon_diwali_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonWinter"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_winter"
+            android:roundIcon="@mipmap/ic_gymon_winter_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonSummer"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_summer"
+            android:roundIcon="@mipmap/ic_gymon_summer_round"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGymonMonsoon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_gymon_monsoon"
+            android:roundIcon="@mipmap/ic_gymon_monsoon_round"
             android:label="@string/title_activity_main"
             android:targetActivity=".MainActivity">
             <intent-filter>
