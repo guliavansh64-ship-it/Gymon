@@ -8,24 +8,7 @@
 </picture>
 </p>
 
-<a href="https://discord.gg/e62jY6fwVb"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Finvites%2Fe62jY6fwVb%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&suffix=%20members&label=Discord&logo=discord&logoColor=white&style=flat-square&labelColor=0c0e12&color=ff7a1a" alt="Discord"></a>
-<a href="https://github.com/DuarteSantos8/openGym/stargazers"><img src="https://img.shields.io/github/stars/DuarteSantos8/openGym?logo=github&logoColor=white&label=stars&style=flat-square&labelColor=0c0e12&color=ff7a1a" alt="Stars"></a>
-<a href="https://github.com/DuarteSantos8/openGym/releases"><img src="https://img.shields.io/github/v/release/DuarteSantos8/openGym?label=release&style=flat-square&labelColor=0c0e12&color=ff7a1a" alt="Release"></a>
-<a href="https://github.com/DuarteSantos8/openGym/releases"><img src="https://img.shields.io/github/downloads/DuarteSantos8/openGym/total?label=downloads&style=flat-square&labelColor=0c0e12&color=ff7a1a" alt="Downloads"></a>
-<a href="https://github.com/DuarteSantos8/openGym/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/DuarteSantos8/openGym/test.yml?branch=main&label=tests&style=flat-square&labelColor=0c0e12&color=ff7a1a" alt="Tests"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-ff7a1a?style=flat-square&labelColor=0c0e12&color=ff7a1a" alt="AGPL-3.0"></a>
-
-<a href="https://apps.apple.com/app/id6822275400"><img src="website/app-store-badge.svg" alt="Download on the App Store" height="40"></a>
-<a href="https://github.com/DuarteSantos8/openGym/releases/latest"><img src="assets/readme/badge-android.svg" alt="Download the Android APK" height="40"></a>
-<a href="docs/SELF_HOSTING.md"><img src="assets/readme/badge-selfhost.svg" alt="Self-host with Docker" height="40"></a>
-
-<a href="https://trendshift.io/repositories/88268?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-88268" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/88268" alt="DuarteSantos8%2FopenGym | Trendshift" width="250" height="55"/></a>
-<a href="https://trendshift.io/repositories/88268?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-88268" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/88268/weekly?language=JavaScript" alt="DuarteSantos8%2FopenGym | Trendshift" width="250" height="55"/></a>
-
-[Website](https://gymon.toolsnetwork.online) · [Live demo](https://gymon.toolsnetwork.online/demo/) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
-
-<a href="https://buymeacoffee.com/duartesantos"><img src="assets/readme/badge-coffee.svg" alt="Buy me a coffee" height="40"></a>
-<a href="https://ko-fi.com/opengym"><img src="assets/readme/badge-kofi.svg" alt="Support GymOn on Ko-fi" height="40"></a>
+[Website](https://gymon.toolsnetwork.online) · [Live demo](https://gymon.toolsnetwork.online/demo/)
 
 </div>
 
@@ -144,14 +127,14 @@ The full list of what changed release by release is in the [changelog](CHANGELOG
 
 See the **[Complete Setup, Admin Dashboard & Free Deployment Guide](docs/SETUP_AND_DEPLOYMENT.md)** for full step-by-step instructions covering Direct Node.js (`DATA_DIR=./data`, zero Docker), Docker Compose, `/admin` access & bootstrap, all User Panel links, and free public HTTPS deployment.
 
-You need [Docker](https://docs.docker.com/get-docker/) with Compose (or Node.js v20+ for a direct run). GymOn itself is free software;
+You need Docker with Compose (or Node.js v20+ for a direct run). GymOn itself is free software;
 for a self-host on hardware you already own, see the
 [complete setup & deployment guide](docs/SETUP_AND_DEPLOYMENT.md) and the
 [free self-hosting guide](docs/SELF_HOSTING_FREE.md). Hardware, electricity, internet, domain and
 optional hosting costs are separate.
 
 ```bash
-git clone https://github.com/DuarteSantos8/openGym GymOn
+git clone https://github.com/guliavansh64-ship-it/Gymon.git GymOn
 cd GymOn
 cp .env.example .env
 docker compose pull      # prebuilt images, amd64 + arm64 (skip this to build from source)
@@ -217,9 +200,9 @@ the phone, no account) or connect them to your server and sync.
 
 | | Get it |
 |---|---|
-| **iPhone and iPad**, with the **Apple Watch** app | The [App Store](https://apps.apple.com/app/id6822275400), in every App Store country |
-| **Android** | The signed APK from the [latest release](https://github.com/DuarteSantos8/openGym/releases/latest) or [gymon.toolsnetwork.online](https://gymon.toolsnetwork.online), in three sizes: **Standard** (`GymOn-X.Y.Z.apk`, animations at 180 px, about 315 MB), **Plus** (`GymOn-Plus-X.Y.Z.apk`, 240 px, about 424 MB) and **HD** (`GymOn-HD-X.Y.Z.apk`, 360 px, about 760 MB). It updates itself and stays the kind you picked |
-| **Google Play** | In closed testing: Google wants 12 testers for 14 days before it lets everyone in. Join the [tester group](https://groups.google.com/g/opengym-testers/about), then [opt in](https://play.google.com/apps/testing/com.gymon.app). It installs over the GymOn APK and keeps your GymOn data |
+| **iPhone and iPad**, with the **Apple Watch** app | Build from this repository with Capacitor, or use [gymon.toolsnetwork.online](https://gymon.toolsnetwork.online) |
+| **Android** | The signed APK from [gymon.toolsnetwork.online](https://gymon.toolsnetwork.online), in three sizes: **Standard** (`GymOn-X.Y.Z.apk`, animations at 180 px, about 315 MB), **Plus** (`GymOn-Plus-X.Y.Z.apk`, 240 px, about 424 MB) and **HD** (`GymOn-HD-X.Y.Z.apk`, 360 px, about 760 MB). It updates itself and stays the kind you picked |
+| **Google Play** | Not published; use the signed APK instead. It keeps your GymOn data |
 | **Wear OS watch** (beta) | Rides along with the Google Play test: once Google's watch review is done, "GymOn" shows up in the Play Store on your Galaxy Watch, Pixel Watch and friends. Details: [docs/WEAR_OS.md](docs/WEAR_OS.md) |
 
 Every GymOn APK sits next to its `.sha256`. The APK and the Play app share one signing key, so you can
@@ -304,8 +287,7 @@ The [documentation index](docs/README.md) sorts every guide by who it's for. The
 ## Roadmap
 
 A release roughly every one to two weeks, each one whatever has passed testing by then. The full
-plan is in [ROADMAP.md](ROADMAP.md), and the issues sit in the
-[GitHub milestones](https://github.com/DuarteSantos8/openGym/milestones).
+plan is in [ROADMAP.md](ROADMAP.md).
 
 | Release | When | Theme |
 |---|---|---|
@@ -320,32 +302,15 @@ plan is in [ROADMAP.md](ROADMAP.md), and the issues sit in the
 
 ## Community
 
-- **[Discord](https://discord.gg/e62jY6fwVb)** for release announcements, self-hosting help and
-  quick back-and-forth. Usually the fastest way to get an answer.
-- **[Discussions](https://github.com/DuarteSantos8/openGym/discussions)** for questions and ideas
-  you want the next person to find by searching.
-- **[Issues](https://github.com/DuarteSantos8/openGym/issues)** for reproducible bugs and agreed-on
-  work. Login trouble is almost always an `RP_ID`/`ORIGIN` mismatch; the
-  [self-hosting guide](docs/SELF_HOSTING.md) covers it.
-- **[Pull requests](https://github.com/DuarteSantos8/openGym/pulls)** are welcome; start with
-  [CONTRIBUTING.md](CONTRIBUTING.md).
-
-<a href="https://github.com/DuarteSantos8/openGym/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=DuarteSantos8/openGym&max=60" alt="Contributors">
-</a>
-
-### Where the code lives
-
-GitHub is the home of the project. [gitlab.com/DuarteSantos8/opengym](https://gitlab.com/DuarteSantos8/opengym)
-is a mirror, updated by a GitHub Actions workflow on every push to `main` and every release tag. It
-exists because its CI builds the multi-arch images and the SBOMs for its registry (the APKs are
-built and signed on the release machine and attached to the GitHub release). Nothing is merged there by hand. In the changelog, `!NN` refers to a GitLab merge request
-from the weeks in August and September 2026 when the project lived there.
+- Visit [gymon.toolsnetwork.online](https://gymon.toolsnetwork.online) for news and downloads.
+- Issues and pull requests are welcome in this repository; start with
+  [CONTRIBUTING.md](CONTRIBUTING.md). Login trouble is almost always an `RP_ID`/`ORIGIN`
+  mismatch; the [self-hosting guide](docs/SELF_HOSTING.md) covers it.
 
 ## How GymOn is built
 
 People have asked about this, so plainly: **GymOn is developed with
-[Claude Code](https://claude.com/claude-code)**, Anthropic's coding agent. A large share of the
+Claude Code**, Anthropic's coding agent. A large share of the
 code, tests and documentation is drafted in Claude Code sessions, and the repository carries a
 [`CLAUDE.md`](CLAUDE.md) with the project context those sessions start from.
 
@@ -362,29 +327,10 @@ What that does and doesn't mean:
 Community pull requests are written by their authors, with whatever tools they like, and reviewed
 the same way.
 
-## Sponsors
-
-**[ElfHosted](https://store.elfhosted.com/product/opengym/?utm_source=opengym&utm_medium=github&utm_campaign=opengym-sponsor)** sponsors GymOn. If you'd rather not run a server, ElfHosted
-runs your own private GymOn for you, and your data stays yours. There's no Docker or HTTPS to set up, the AI coach is included with no API key needed, and updates and daily backups are handled for you. Try it with a $1, 7-day trial.
-
-Sponsoring keeps the lights on. It buys no say in what GymOn does: nothing is held back for
-sponsors, and nothing ever will be.
-
 ## Support
 
-GymOn is free and stays free: AGPL, no paid tier, nothing held back for sponsors. If it replaced a
-paid tracker for you and you'd like to chip in, there's Buy Me a Coffee, Ko-fi and GitHub Sponsors
-(the app has the same three under Settings → About & updates, and on the iPhone a shortcut to
-leaving an App Store review). A star, a bug report or a pull request helps just as much.
-
-<a href="https://buymeacoffee.com/duartesantos" target="_blank">
-  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="60" width="217">
-</a>
-<a href="https://ko-fi.com/opengym" target="_blank"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support GymOn on Ko-fi" height="60"></a>
-
-[GitHub Sponsors](https://github.com/sponsors/DuarteSantos8)
-
-[![Star History Chart](https://api.star-history.com/svg?repos=duartesantos8/opengym&type=Date)](https://star-history.com/#DuarteSantos8/openGym&Date)
+GymOn is free and stays free: AGPL, no paid tier, nothing held back. A star, a bug report or a
+pull request helps. Downloads and news live on [gymon.toolsnetwork.online](https://gymon.toolsnetwork.online).
 
 ## License
 
@@ -394,7 +340,7 @@ version's source under the same license.
 
 > [!IMPORTANT]
 > **The exercise media is not covered by that license.** The stills and animations are
-> © Aliaksandr Makatserchyk, [Gym visual](https://gymvisual.com/), licensed for use in GymOn only:
+> © Aliaksandr Makatserchyk, Gym visual (gymvisual.com), licensed for use in GymOn only:
 > 180 px in this repository and on self-hosted servers, larger only inside the app packages. A
 > non-commercial fork may keep them unmodified with the notice; anything else needs your own licence
 > from gymvisual.com. The exercise text in `catalogue/` is GymOn's and open to contributions.
