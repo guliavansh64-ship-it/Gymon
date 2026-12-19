@@ -13,9 +13,11 @@ import { logRequest } from './net-log.js'
 import { MOBILE } from './mobile.js'
 import { APK_VARIANTS, APK_VARIANT } from './apk-variant.js'
 
-// Which repository's releases update this build: openGym's own, unless the build names another —
-// a fork passes VITE_UPDATE_REPO=someone/openGym so its phones update from its own releases.
-export const updateRepo = (env = import.meta.env || {}) => env.VITE_UPDATE_REPO || ''
+// Which repository's releases update this build: GymOn's own, unless the build names another.
+// It is written here rather than only in the build environment: an APK built without it has no
+// update check at all, and this one is published from this repository.
+export const GYMON_REPO = 'guliavansh64-ship-it/Gymon'
+export const updateRepo = (env = import.meta.env || {}) => env.VITE_UPDATE_REPO || GYMON_REPO
 const REPO = updateRepo()
 const LATEST_URL = REPO ? `https://api.github.com/repos/${REPO}/releases/latest` : ''
 export const RELEASES_PAGE = REPO ? `https://github.com/${REPO}/releases/latest` : ''

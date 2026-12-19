@@ -27,16 +27,11 @@ afterEach(() => {
 // In the test environment vitest applies the same define, so it's available here.
 
 describe('updateRepo', () => {
-  it('defaults to empty unless the build names a repository', () => {
-    expect(updateRepo({})).toBe('')
+  it('defaults to GymOn\'s own releases', () => {
+    expect(updateRepo({})).toBe('guliavansh64-ship-it/Gymon')
     expect(updateRepo({ VITE_UPDATE_REPO: 'someone/gym-app' })).toBe('someone/gym-app')
   })
 
-  it('returns no update without a configured repository', async () => {
-    resetDefaultUpdateCheck()
-    const r = await defaultCheckForUpdate()
-    expect(r).toEqual({ hasUpdate: false, latestVersion: __APP_VERSION__, apkUrl: null, hashUrl: null })
-  })
 })
 
 describe('sha256', () => {

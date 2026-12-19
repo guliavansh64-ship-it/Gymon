@@ -3,8 +3,10 @@
 // sends nothing itself: it only opens a link, and the reporter sees and can change every word
 // before posting. Nothing from the profile goes into it, only what the browser tells any website.
 // The repository the reports go to: a fork's own, the way lib/update.js picks where updates come
-// from (VITE_UPDATE_REPO). Read here rather than imported, so this stays a leaf module.
-const reportRepo = (env = import.meta.env || {}) => env.VITE_UPDATE_REPO || ''
+// from (VITE_UPDATE_REPO). The default is spelled here too, not imported, so this stays a leaf:
+// it must match GYMON_REPO in lib/update.js, or reports land on another project's tracker.
+const GYMON_REPO = 'guliavansh64-ship-it/Gymon'
+const reportRepo = (env = import.meta.env || {}) => env.VITE_UPDATE_REPO || GYMON_REPO
 
 /** "Android 16" / "iOS 26.1" / "Windows" ..., read from a user agent string, or ''. */
 export function osOf(ua = '') {
