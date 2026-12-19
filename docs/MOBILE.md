@@ -45,8 +45,8 @@ synced the same way the browser PWA does, instead of only on the phone. This is 
 same app, not a different build or download.
 
 Android shows the same login actions as the website and resolves the server address in the
-background (`VITE_DEFAULT_SERVER`, a previously saved server, or the local server on port 3000)
-without prompting for a server URL on the login screen. Passkey sign-in, registration, and
+background without ever asking for one: the app talks to `https://gymon.toolsnetwork.online`
+(lib/remote.js, `GYMON_SERVER`), and the connect sheet names the account, never a host. Passkey sign-in, registration, and
 device/recovery codes use Android Credential Manager
 and need the matching GymOn API, which returns an app session rather than a browser cookie.
 The server's HTTPS domain must serve the app's Digital Asset Links file at
@@ -71,11 +71,12 @@ address and that code in the app (same first-launch screen, or Settings → Acco
   that gets nowhere on a home address, pairing tells you to add `http://`. The app also reminds
   you that http is not encrypted, so keep it to your own network. Your browser still needs a
   password to sign in there and make the code: passkeys only work over https (or `localhost`).
-- The address box fills itself where the app knows a server. It remembers the last address typed
-  on this phone, even after a wrong code or a Disconnect, so a second try is an edit. A build made
-  for one server can start with it: set `VITE_DEFAULT_SERVER=https://gym.example.com` before
-  `npm run build:mobile`. On a phone that never had either the box stays empty, since there is no
-  correct address to invent.
+- There is no address box. GymOn is one service: the app pairs, signs in and syncs with
+  `https://gymon.toolsnetwork.online`, and no screen shows or asks for a host. A build made for
+  another server changes `GYMON_SERVER` (frontend/src/lib/remote.js) and points the deployment's
+  `ORIGIN`/`RP_ID` at the same hostname — both, or they disagree about where a passkey belongs.
+- Signing in by e-mail code needs a mail provider: Admin → Notifications → SMTP. Without one the
+  app says so and leaves the passkey, password and device-code roads open.
 - Pairing says your server "refused the app's request (CORS)", or that "a login page or proxy
   rule replied instead of GymOn", or fails with "Failed to fetch" on an older version, while
   the browser works? Something in front of GymOn is answering the app instead: a reverse proxy

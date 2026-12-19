@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-// #130: a server that signs people in with an identity provider offers that on the phone's connect
-// sheet, once the typed address has been still for a moment. A server without it leaves the sheet
-// as it was, and so does one that cannot be asked.
+// #130: a server that signs people in with an identity provider offers that on the phone's sign-in
+// sheet. The app has one server, so there is no address to type: the sheet asks it once it opens.
+// A server without a provider leaves the sheet as it was, and so does one that cannot be asked.
 import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
@@ -12,6 +12,7 @@ import { _setLangState } from '../lib/i18n-core.js'
 const probe = vi.hoisted(() => ({ fn: null }))
 vi.mock('../lib/api.js', async orig => ({ ...(await orig()), serverConfig: (...a) => probe.fn(...a) }))
 import { ConnectSheet } from './MobileOnboarding.jsx'
+import { GYMON_SERVER } from '../lib/remote.js'
 
 let root, host
 const type = (el, value) => act(() => {
@@ -33,20 +34,17 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers() })
 
 describe('ConnectSheet with an identity provider', () => {
-  it('offers the provider for that server and signs in through it', async () => {
+  it('offers the provider for the server and signs in through it', async () => {
     probe.fn = vi.fn(async () => ({ oidc: { label: 'VoidAuth' } }))
     const connectWithProvider = vi.fn(async () => {})
     useStore.setState({ connectWithProvider })
     const close = vi.fn()
     act(() => root.render(<ConnectSheet close={close} />))
-    type(host.querySelector('input'), 'gym.example.com')
-    expect(btn('Sign in with VoidAuth')).toBeUndefined()
     await settle()
-    expect(probe.fn).toHaveBeenCalledTimes(1)
-    expect(probe.fn).toHaveBeenCalledWith('https://gym.example.com')
+    expect(probe.fn).toHaveBeenCalledWith(GYMON_SERVER)
     expect(host.textContent).toContain('or use a pairing code')
     await act(async () => { btn('Sign in with VoidAuth').click() })
-    expect(connectWithProvider).toHaveBeenCalledWith('https://gym.example.com', 'VoidAuth', expect.any(Function))
+    expect(connectWithProvider).toHaveBeenCalledWith(GYMON_SERVER, 'VoidAuth', expect.any(Function))
     expect(close).toHaveBeenCalled()
   })
 
@@ -57,7 +55,6 @@ describe('ConnectSheet with an identity provider', () => {
       .mockRejectedValueOnce(Object.assign(new Error('Not in the group.'), { code: 'group' }))
     useStore.setState({ connectWithProvider })
     act(() => root.render(<ConnectSheet close={vi.fn()} />))
-    type(host.querySelector('input'), 'gym.example.com')
     await settle()
     await act(async () => { btn('Sign in with VoidAuth').click() })
     expect(host.querySelector('[role="alert"]')).toBeNull()
@@ -68,11 +65,12 @@ describe('ConnectSheet with an identity provider', () => {
   it('no provider, or no answer: just the pairing code', async () => {
     probe.fn = vi.fn(async () => ({ invite_only: false }))
     act(() => root.render(<ConnectSheet close={vi.fn()} />))
-    type(host.querySelector('input'), 'gym.example.com')
     await settle()
     expect(host.textContent).not.toContain('or use a pairing code')
+    act(() => root.unmount())
+    root = createRoot(host)
     probe.fn = vi.fn(async () => { throw new Error('down') })
-    type(host.querySelector('input'), 'other.example.com')
+    act(() => root.render(<ConnectSheet close={vi.fn()} />))
     await settle()
     expect(host.textContent).not.toContain('or use a pairing code')
   })

@@ -43,26 +43,28 @@ describe('the connect sheet and the iOS keyboard', () => {
   it('does not focus a field before the sheet has finished sliding up', () => {
     vi.useFakeTimers()
     act(() => root.render(<ConnectSheet close={() => {}} />))
-    const [url] = sheet.querySelectorAll('input')
+    // No address box any more (one server): the first field is the pairing code, and on a fresh
+    // pairing that is what gets the focus once the sheet has landed.
+    const [code] = sheet.querySelectorAll('input')
     act(() => { vi.advanceTimersByTime(250) })
-    expect(document.activeElement).not.toBe(url)
+    expect(document.activeElement).not.toBe(code)
     expect(SHEET_SETTLE_MS).toBeGreaterThan(340)   // index.css @keyframes sheetup is .34s
     act(() => { vi.advanceTimersByTime(SHEET_SETTLE_MS) })
-    expect(document.activeElement).toBe(url)
+    expect(document.activeElement).toBe(code)
   })
 
   it('pairing again focuses the code field, also only once the sheet has landed', () => {
     vi.useFakeTimers()
     act(() => root.render(<ConnectSheet close={() => {}} initialUrl="https://gym.example.com" again />))
     act(() => { vi.advanceTimersByTime(SHEET_SETTLE_MS) })
-    expect(document.activeElement).toBe(sheet.querySelectorAll('input')[1])
+    expect(document.activeElement).toBe(sheet.querySelectorAll('input')[0])
   })
 
   it('stands on the keyboard and scrolls the code field above it, without scrolling the page', async () => {
     const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     act(() => root.render(<ConnectSheet close={() => {}} />))
     expect(sheet.querySelector('.kb-lift')).not.toBeNull()
-    const code = sheet.querySelectorAll('input')[1]
+    const code = sheet.querySelectorAll('input')[0]
     // The sheet's top at 300, the code field at 520-564: under the keyboard, which starts at 460.
     sheet.getBoundingClientRect = rect(300, 800)
     code.getBoundingClientRect = rect(520, 564)

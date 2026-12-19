@@ -496,6 +496,16 @@ export async function mobilePasswordRegister(serverBase, name, password, code, e
   )
 }
 
+// The e-mail code, from the phone app: the same two calls as a browser, answered as a bearer
+// session instead of a cookie (POST /api/mobile/login/email-code and .../verify on the server).
+export async function mobileEmailCodeRequest(serverBase, email, { probeMs = PROBE_MS } = {}) {
+  return mobileAuthPost(serverBase, '/api/mobile/login/email-code', { email }, { probeMs })
+}
+
+export async function mobileEmailCodeRedeem(serverBase, { email, code, name, mode = 'login' }, { probeMs = PROBE_MS } = {}) {
+  return mobileAuthPost(serverBase, '/api/mobile/login/email-code/verify', { email, code, ...(name ? { name } : {}), mode }, { probeMs })
+}
+
 export async function mobileAuthPost(base, path, body, { probeMs = PROBE_MS } = {}) {
   try {
     return await request(base + path, {
@@ -635,4 +645,13 @@ export async function passwordRegister(name, password, code, email) {
 }
 export async function passwordResetRedeem(name, code, next) {
   return (await post('/api/login/password-reset', { name, code, next })).user
+}
+// Sign in with an e-mail address and the six digits it receives. `mode: 'register'` creates the
+// profile the same way, `name` asked only then. A profile without a password can use this too:
+// the code proves the inbox, and the inbox is the account.
+export async function emailCodeRequest(email) {
+  return post('/api/login/email-code', { email })
+}
+export async function emailCodeRedeem({ email, code, name, mode = 'login' }) {
+  return (await post('/api/login/email-code/verify', { email, code, ...(name ? { name } : {}), mode })).user
 }

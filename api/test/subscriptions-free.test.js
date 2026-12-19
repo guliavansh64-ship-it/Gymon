@@ -122,10 +122,24 @@ test('self-serve Gmail/phone contact saving, admin visibility, trial eligibility
     body: { selfServeEnabled: true },
   });
   assert.equal(enableFreeSwitch.status, 200);
+  // The plans ship with GymOn's own prices (₹99 a week, ₹299 a month, years above them), so a
+  // monthly plan is a paid one: without a payment gateway it cannot be activated at all.
+  const paidWithoutCheckout = await h.req('POST', '/api/subscription/activate', { cookie: c1, body: { planId: 'monthly' } });
+  assert.equal(paidWithoutCheckout.status, 503);
+  assert.equal(paidWithoutCheckout.body.code, 'payment-gateway-unconfigured');
+  const currentAdminPlans = await h.req('GET', '/api/admin/subscriptions', { cookie: h.adminCookie });
+  assert.deepEqual(currentAdminPlans.body.plans.map(p => [p.id, p.priceMinor, p.currency]), [
+    ['weekly', 9900, 'INR'], ['monthly', 29900, 'INR'], ['six-months', 149900, 'INR'], ['yearly', 249900, 'INR'],
+  ]);
+  // A price an operator never set still cannot fall through to a free activation: 409, not 0.
+  const cleared = await h.req('PUT', '/api/admin/subscriptions/config', {
+    cookie: h.adminCookie,
+    body: { plans: currentAdminPlans.body.plans.map(plan => ({ ...plan, priceMinor: null, currency: null })) },
+  });
+  assert.equal(cleared.status, 200);
   const unpricedActivation = await h.req('POST', '/api/subscription/activate', { cookie: c1, body: { planId: 'monthly' } });
   assert.equal(unpricedActivation.status, 409);
   assert.equal(unpricedActivation.body.code, 'plan-not-priced');
-  const currentAdminPlans = await h.req('GET', '/api/admin/subscriptions', { cookie: h.adminCookie });
   const configureExplicitFreePlans = await h.req('PUT', '/api/admin/subscriptions/config', {
     cookie: h.adminCookie,
     body: { plans: currentAdminPlans.body.plans.map(plan => ({ ...plan, priceMinor: 0, currency: 'INR' })) },

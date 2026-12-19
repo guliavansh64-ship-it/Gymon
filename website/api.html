@@ -343,7 +343,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>GymOn v1.4.6</span>
-    <span>288 endpoints</span>
+    <span>294 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -511,7 +511,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Start passkey registration (WebAuthn ceremony, step 1)</span>
   </summary>
   <div class="ep-body">
-<p>Returns <code>PublicKeyCredentialCreationOptions</code> (from <code>@simplewebauthn/server</code>'s <code>generateRegistrationOptions</code>) plus a challenge id <code>cid</code>. The client passes <code>options</code> to <code>navigator.credentials.create()</code> (or <code>@simplewebauthn/browser</code>'s <code>startRegistration</code>) and sends the result to <code>/api/register/verify</code> together with the <code>cid</code>. Challenges are one-shot and expire after 5 minutes.</p>
+<p>Returns <code>PublicKeyCredentialCreationOptions</code> (from <code>@simplewebauthn/server</code>'s <code>generateRegistrationOptions</code>) plus a challenge id <code>cid</code>. The client passes <code>options</code> to <code>navigator.credentials.create()</code> (or <code>@simplewebauthn/browser</code>'s <code>startRegistration</code>) and sends the result to <code>/api/register/verify</code> together with the <code>cid</code>. Challenges are one-shot and expire after 5 minutes. Cookie-free Android requests with <code>X-GymOn-Session: bearer</code> receive <code>mobileSession: true</code> when the server supports issuing a mobile session at verification.</p>
 <p>No session required.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
@@ -557,7 +557,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Finish passkey registration (WebAuthn ceremony, step 2)</span>
   </summary>
   <div class="ep-body">
-<p>Verifies the authenticator's attestation response against the stored challenge (<code>verifyRegistrationResponse</code>), creates the user + credential, and signs the caller in (sets the session cookie). On an invite-only instance the invite is re-checked and burned here.</p>
+<p>Verifies the authenticator's attestation response against the stored challenge (<code>verifyRegistrationResponse</code>), creates the user + credential, and signs the caller in. A cookie-free Android request with <code>X-GymOn-Session: bearer</code> receives <code>{ token, user }</code> instead of a session cookie. On an invite-only instance the invite is re-checked and burned here.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -576,7 +576,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Registered and signed in. The session cookie is set.<span class="r-sig">{ user: <a href="#schema-SessionUser">SessionUser</a> } &middot; sets <code>Set-Cookie</code></span></span>
+    <span class="p-desc">Registered and signed in. The server sets a browser cookie or returns a mobile bearer token.<span class="r-sig">{ user: <a href="#schema-SessionUser">SessionUser</a> } &middot; sets <code>Set-Cookie</code></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -602,7 +602,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Start passkey login (WebAuthn ceremony, step 1)</span>
   </summary>
   <div class="ep-body">
-<p>Returns <code>PublicKeyCredentialRequestOptions</code> (<code>generateAuthenticationOptions</code> with an empty <code>allowCredentials</code>; discoverable credentials / resident keys are required at registration, so the browser offers the user their passkeys itself) plus a one-shot challenge id <code>cid</code>. Takes no request body.</p>
+<p>Returns <code>PublicKeyCredentialRequestOptions</code> (<code>generateAuthenticationOptions</code> with an empty <code>allowCredentials</code>; discoverable credentials / resident keys are required at registration, so the browser offers the user their passkeys itself) plus a one-shot challenge id <code>cid</code>. Cookie-free Android requests with <code>X-GymOn-Session: bearer</code> receive <code>mobileSession: true</code>. Takes no request body.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
 
@@ -624,7 +624,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Finish passkey login (WebAuthn ceremony, step 2)</span>
   </summary>
   <div class="ep-body">
-<p>Verifies the assertion (<code>verifyAuthenticationResponse</code>), updates the signature counter, and signs the caller in (sets the session cookie).</p>
+<p>Verifies the assertion (<code>verifyAuthenticationResponse</code>), updates the signature counter, and signs the caller in. A cookie-free Android request with <code>X-GymOn-Session: bearer</code> receives <code>{ token, user }</code> instead of a session cookie.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -754,6 +754,176 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">429</span>
     <span class="p-desc">Paused by the sign-in throttle (see <i>Throttling</i> in the description). The request was not looked at; try again after <code>Retry-After</code> seconds.<span class="r-sig"><code>{&quot;error&quot;:&quot;too many attempts, try again later&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-loginEmailCodeRequest">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/login/email-code</code><span class="ep-chip public">public</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Ask for a six-digit code by e-mail</span>
+  </summary>
+  <div class="ep-body">
+<p>Signing in with an e-mail address instead of a passkey or password. This call sends a six-digit code to the address through the server's SMTP provider; the next call, <code>POST /api/login/email-code/verify</code>, sends it back.</p>
+<p>The code lives ten minutes, is kept only as a keyed hash, works once and is burned after five wrong guesses. One address gets at most five codes an hour and one a minute; asking sooner answers <code>429</code> with <code>retryAfter</code>. The answer is the same whether or not a profile uses the address, by design (asking must not tell anyone who has an account here); the <code>registered</code> flag says whether a profile already uses it and is only ever true for the person holding that inbox.</p>
+<p><code>503 mail-unavailable</code> means no mail provider is configured (Admin → Notifications → SMTP), and nothing was sent. Every call is counted against the caller's address and spends the sign-in burst budget.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">email<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(email)</span></span>
+    <span class="p-desc">The address that receives the code.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Code sent.<span class="r-sig">{ ok: true, sent: true, registered: boolean }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">That is not an e-mail address (<code>email-invalid</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">A code was just sent, too many were, or this address is paused (<code>too-soon</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Sign-in by e-mail is not available on this server (<code>mail-unavailable</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-loginEmailCodeVerify">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/login/email-code/verify</code><span class="ep-chip public">public</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Send the e-mailed code back and sign in</span>
+  </summary>
+  <div class="ep-body">
+<p>The six digits from <code>POST /api/login/email-code</code>. An address that already has a profile signs it in, exactly like a password sign-in: the same session cookie, the same disabled and <code>OIDC_ONLY</code> checks, and the passkey pause rules do not apply to it. An address with no profile creates one when <code>mode</code> is <code>register</code> (a name is required then, under the same registration, invite-only and name-taken rules as <code>POST /api/register/password</code>); with <code>mode</code> left at <code>login</code> it answers <code>409 no-profile</code>, which the app turns into the &quot;create a profile&quot; step.</p>
+<p>A wrong code answers <code>400 code-invalid</code> and counts against the caller's address and the code's five attempts; an expired or already-used one does not, so it cannot lock anybody out of their next code. <b>Not</b> CSRF-exempt: it sets a session cookie.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">email<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(email)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">code<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Six digits; spaces and dashes are ignored.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">mode</span>
+    <span class="p-type">&quot;login&quot; | &quot;register&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">name</span>
+    <span class="p-type">string <span class="p-hint">(&le; 40 chars)</span></span>
+    <span class="p-desc">Only for <code>mode: register</code>, on an address with no profile.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Signed in. The session cookie is set.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">A wrong or expired code (<code>code-invalid</code>), or a missing name (<code>missing</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">The account is disabled (<code>disabled</code>) or registration is closed (<code>registration-disabled</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">No profile uses this address (<code>no-profile</code>), or the name is taken (<code>name-taken</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">Too many wrong codes (<code>locked</code>), or this address is paused.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-mobileLoginEmailCodeRequest">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/mobile/login/email-code</code><span class="ep-chip public">public</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Ask for a six-digit sign-in code (mobile app)</span>
+  </summary>
+  <div class="ep-body">
+<p>The mobile app's copy of <code>POST /api/login/email-code</code>. CSRF-exempt and cookie-free like the other mobile sign-in routes; the answer carries <code>mobileSession: true</code>.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Code sent.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">That is not an e-mail address (<code>email-invalid</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">A code was just sent, too many were, or this address is paused.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Sign-in by e-mail is not available on this server (<code>mail-unavailable</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-mobileLoginEmailCodeVerify">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/mobile/login/email-code/verify</code><span class="ep-chip public">public</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Send the e-mailed code back and sign in (mobile app)</span>
+  </summary>
+  <div class="ep-body">
+<p>The mobile app's copy of <code>POST /api/login/email-code/verify</code>: the same rules, answered with <code>{ token, user }</code> in the body and <b>never</b> a <code>Set-Cookie</code> header.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Signed in. Returns a Bearer session token.<span class="r-sig">{ token: string, user: <a href="#schema-SessionUser">SessionUser</a> }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">A wrong or expired code (<code>code-invalid</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">No profile uses this address (<code>no-profile</code>), or the name is taken (<code>name-taken</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">Too many wrong codes (<code>locked</code>).</span>
   </div>
     </div>
   </div>
@@ -1616,7 +1786,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Set a new password with an admin's one-time reset code</span>
   </summary>
   <div class="ep-body">
-<p>Redeems the code from <code>POST /api/admin/user/password-reset</code> (valid 24 h, single use, stored only as a hash; dashes, spaces and case do not matter) and signs in. A new password that breaks the policy is refused without using up the code. Every other session of the account ends. Wrong codes count against the caller's address only (see <i>Throttling</i>), never against the name, so they cannot keep a real code from working. The profile is named by its name or its sign-in e-mail, in <code>identifier</code>, <code>name</code> or <code>email</code> as at sign-in. <b>Not</b> CSRF-exempt.</p>
+<p>Redeems the code from <code>POST /api/admin/user/password-reset</code> (valid 24 h, single use, stored only as a hash; dashes, spaces and case do not matter) and signs in. A new password that breaks the policy is refused without using up the code. Every other session of the account ends. Wrong codes count against the caller's address only (see <i>Throttling</i>), never against the name, so they cannot keep a real code from working. The profile is named by its name or its sign-in e-mail, in <code>identifier</code>, <code>name</code> or <code>email</code> as at sign-in. Browser requests are not CSRF-exempt. Cookie-free Android requests with <code>X-GymOn-Session: bearer</code> receive <code>{ token, user }</code>.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -2170,7 +2340,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Redeem a device link (step 1): check the code, get creation options</span>
   </summary>
   <div class="ep-body">
-<p>Called on the other device, which has no session: the code is the credential. Returns creation options for the profile the code belongs to, and that profile's id and name. Does not use the code up, so a dismissed passkey prompt can be tried again. Wrong codes count toward a per-address pause of link redemption (see <i>Throttling</i>). <b>Not</b> CSRF-exempt.</p>
+<p>Called on the other device, which has no session: the code is the credential. Returns creation options for the profile the code belongs to, and that profile's id and name. Does not use the code up, so a dismissed passkey prompt can be tried again. Wrong codes count toward a per-address pause of link redemption (see <i>Throttling</i>). Browser requests are not CSRF-exempt. Cookie-free Android requests with <code>X-GymOn-Session: bearer</code> receive <code>mobileSession: true</code>.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -2213,7 +2383,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Redeem a device link (step 2): store the passkey and sign this device in</span>
   </summary>
   <div class="ep-body">
-<p>Verifies the attestation against the challenge from step 1 (which must have been made for this very code), stores the passkey on the code's profile, burns the code and sets the session cookie; the passkey just made is what signs the device in. Of two requests racing with one code, one wins. Audited as <code>auth.link.ok</code> (a recovery code as <code>auth.recovery.ok</code>), and every refusal as <code>auth.link.fail</code>. A recovery code also works on a profile at the passkey limit: the passkey used longest ago is removed to make room. <b>Not</b> CSRF-exempt.</p>
+<p>Verifies the attestation against the challenge from step 1 (which must have been made for this very code), stores the passkey on the code's profile, burns the code and signs the device in. A cookie-free Android request with <code>X-GymOn-Session: bearer</code> receives <code>{ token, user }</code> instead of a session cookie. Of two requests racing with one code, one wins. Audited as <code>auth.link.ok</code> (a recovery code as <code>auth.recovery.ok</code>), and every refusal as <code>auth.link.fail</code>. A recovery code also works on a profile at the passkey limit: the passkey used longest ago is removed to make room. Browser requests are not CSRF-exempt.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -4383,7 +4553,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Start paid subscription checkout</span>
   </summary>
   <div class="ep-body">
-<p>Creates a pending payment record when an enabled GymOn payment gateway is configured; returns <code>503 payment-gateway-unconfigured</code> when no gateway is configured. SendDesk wallet recharge is separate and cannot create a GymOn plan or payment record.</p>
+<p>Creates a pending payment record when an enabled GymOn payment gateway is configured; returns <code>503 payment-gateway-unconfigured</code> when no gateway is configured. For ZETpay, creates a remote UPI order and returns <code>paymentUrl</code> and <code>orderId</code>. SendDesk wallet recharge is separate and cannot create a GymOn plan or payment record.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -4397,12 +4567,17 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">string <span class="p-hint">(&le; 24 chars)</span></span>
     <span class="p-desc"></span>
   </div>
+  <div class="prow">
+    <span class="p-name">redirectUrl</span>
+    <span class="p-type">string <span class="p-hint">(&le; 500 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
 </div>
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Pending payment transaction created.<span class="r-sig">{ ok: always true, payment: object, transaction: object, gateway: object }</span></span>
+    <span class="p-desc">Pending payment transaction created.<span class="r-sig">{ ok: always true, payment: object, transaction: object, paymentUrl: string, orderId: string, gateway: object }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -4413,8 +4588,61 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s5">502</span>
+    <span class="p-desc">Payment gateway rejected checkout initialization or could not be reached.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">No GymOn payment gateway has been selected or configured.<span class="r-sig"><code>{&quot;error&quot;:&quot;Online checkout is disabled because no GymOn payment gateway has been selected or configured.&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-verifySubscriptionCheckout">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/subscription/checkout/verify</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Verify a pending subscription checkout with the gateway</span>
+  </summary>
+  <div class="ep-body">
+<p>Queries the configured payment gateway (such as ZETpay order-status) for a pending user payment transaction, verifies amount integrity, and activates the paid subscription once confirmed.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">paymentId</span>
+    <span class="p-type">string <span class="p-hint">(&le; 100 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">orderId</span>
+    <span class="p-type">string <span class="p-hint">(&le; 160 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Verification status and current subscription summary.<span class="r-sig">object</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Missing payment/order ID or gateway amount mismatch.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pending payment record not found for user.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">502</span>
+    <span class="p-desc">Payment gateway could not be reached or rejected status query.</span>
   </div>
     </div>
   </div>
@@ -4428,12 +4656,12 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Payment gateway webhook verification</span>
   </summary>
   <div class="ep-body">
-<p>Verifies HMAC-SHA256 gateway signatures (<code>Stripe-Signature</code>, <code>X-Razorpay-Signature</code>, or <code>X-Webhook-Signature</code>), checks amount/currency integrity, and idempotently activates or fails pending payment transactions.</p>
+<p>Verifies HMAC-SHA256 gateway signatures (<code>Stripe-Signature</code>, <code>X-Razorpay-Signature</code>, or <code>X-Webhook-Signature</code>) or server-to-server order status for ZETpay, checks amount/currency integrity, and idempotently activates or fails pending payment transactions.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
     <span class="p-name">provider <span class="p-hint">(path)</span><em class="p-req" title="required">required</em></span>
-    <span class="p-type">&quot;stripe&quot; | &quot;razorpay&quot; | &quot;manual&quot;</span>
+    <span class="p-type">&quot;stripe&quot; | &quot;razorpay&quot; | &quot;zetpay&quot; | &quot;manual&quot;</span>
     <span class="p-desc"></span>
   </div>
 </div>
@@ -11255,6 +11483,51 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">User not found (<code>missing-user</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-verifyAdminPayment">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/admin/payments/verify</code><span class="ep-chip admin">admin</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Verify a pending online payment status with gateway</span>
+  </summary>
+  <div class="ep-body">
+<p>Queries the configured online gateway (<code>order-status</code>) for a pending transaction and reconciles activation. Requires <code>payments.refund</code>. Audited.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin only: a signed-in session whose user is an admin (<code>ADMIN_UIDS</code> or <code>admin:true</code>), as the session cookie or a Bearer token.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">paymentId</span>
+    <span class="p-type">string <span class="p-hint">(&le; 100 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">orderId</span>
+    <span class="p-type">string <span class="p-hint">(&le; 160 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Verification status and updated reconciliation summary.<span class="r-sig">object</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Signed in, but not an admin. The attempt is recorded in the audit log.<span class="r-sig"><code>{&quot;error&quot;:&quot;forbidden&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Payment record not found.</span>
   </div>
     </div>
   </div>

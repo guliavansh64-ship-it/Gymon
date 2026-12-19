@@ -489,8 +489,7 @@ What it does:
 - The sign-in screen shows **Sign in with {label}** first. A first sign-in makes a profile, named
   after what the provider calls the person, and `FIRST_USER_ADMIN` works for it exactly as for a
   passkey sign-up: the very first profile on an empty instance becomes its admin and owner.
-- The phone app finds the button on its "Connect to my server" sheet as soon as the address is
-  typed. It opens the provider in the system browser (Safari's sign-in sheet on iPhone, a Custom Tab
+- The phone app shows the button on its sign-in sheet as soon as the server answers `/api/config`. It opens the provider in the system browser (Safari's sign-in sheet on iPhone, a Custom Tab
   on Android) and comes back on `opengym://oidc`. Nothing to register for that: the app's way back
   is a one-time code the server hands out itself, and it only works with a secret that never
   leaves the phone.

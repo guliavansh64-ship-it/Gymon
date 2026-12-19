@@ -1515,6 +1515,150 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503': { $ref: '#/components/responses/Busy' }
 
+  /api/login/email-code:
+    post:
+      tags: [auth]
+      operationId: loginEmailCodeRequest
+      summary: Ask for a six-digit code by e-mail
+      description: |
+        Signing in with an e-mail address instead of a passkey or password. This call sends a
+        six-digit code to the address through the server's SMTP provider; the next call,
+        `POST /api/login/email-code/verify`, sends it back.
+
+        The code lives ten minutes, is kept only as a keyed hash, works once and is burned after
+        five wrong guesses. One address gets at most five codes an hour and one a minute; asking
+        sooner answers `429` with `retryAfter`. The answer is the same whether or not a profile
+        uses the address, by design (asking must not tell anyone who has an account here); the
+        `registered` flag says whether a profile already uses it and is only ever true for the
+        person holding that inbox.
+
+        `503 mail-unavailable` means no mail provider is configured (Admin → Notifications →
+        SMTP), and nothing was sent. Every call is counted against the caller's address and
+        spends the sign-in burst budget.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email, description: The address that receives the code. }
+            examples:
+              request: { value: { email: "ada@example.com" } }
+      responses:
+        '200':
+          description: Code sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  sent: { type: boolean, enum: [true] }
+                  registered:
+                    type: boolean
+                    description: Whether a profile already signs in with this address.
+        '400':
+          description: That is not an e-mail address (`email-invalid`).
+        '429':
+          description: A code was just sent, too many were, or this address is paused (`too-soon`).
+        '503':
+          description: Sign-in by e-mail is not available on this server (`mail-unavailable`).
+  /api/login/email-code/verify:
+    post:
+      tags: [auth]
+      operationId: loginEmailCodeVerify
+      summary: Send the e-mailed code back and sign in
+      description: |
+        The six digits from `POST /api/login/email-code`. An address that already has a profile
+        signs it in, exactly like a password sign-in: the same session cookie, the same disabled
+        and `OIDC_ONLY` checks, and the passkey pause rules do not apply to it. An address with
+        no profile creates one when `mode` is `register` (a name is required then, under the same
+        registration, invite-only and name-taken rules as `POST /api/register/password`); with
+        `mode` left at `login` it answers `409 no-profile`, which the app turns into the "create
+        a profile" step.
+
+        A wrong code answers `400 code-invalid` and counts against the caller's address and the
+        code's five attempts; an expired or already-used one does not, so it cannot lock anybody
+        out of their next code. **Not** CSRF-exempt: it sets a session cookie.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email: { type: string, format: email }
+                code:
+                  type: string
+                  description: Six digits; spaces and dashes are ignored.
+                  example: "482913"
+                mode: { type: string, enum: [login, register], default: login }
+                name:
+                  type: string
+                  maxLength: 40
+                  description: 'Only for `mode: register`, on an address with no profile.'
+            examples:
+              signIn: { value: { email: "ada@example.com", code: "482913" } }
+              register: { value: { email: "ada@example.com", code: "482913", mode: "register", name: "Ada" } }
+      responses:
+        '200':
+          description: Signed in. The session cookie is set.
+        '400':
+          description: A wrong or expired code (`code-invalid`), or a missing name (`missing`).
+        '403':
+          description: The account is disabled (`disabled`) or registration is closed (`registration-disabled`).
+        '409':
+          description: No profile uses this address (`no-profile`), or the name is taken (`name-taken`).
+        '429':
+          description: Too many wrong codes (`locked`), or this address is paused.
+  /api/mobile/login/email-code:
+    post:
+      tags: [auth]
+      operationId: mobileLoginEmailCodeRequest
+      summary: Ask for a six-digit sign-in code (mobile app)
+      description: |
+        The mobile app's copy of `POST /api/login/email-code`. CSRF-exempt and cookie-free like
+        the other mobile sign-in routes; the answer carries `mobileSession: true`.
+      security: []
+      responses:
+        '200':
+          description: Code sent.
+        '400':
+          description: That is not an e-mail address (`email-invalid`).
+        '429':
+          description: A code was just sent, too many were, or this address is paused.
+        '503':
+          description: Sign-in by e-mail is not available on this server (`mail-unavailable`).
+  /api/mobile/login/email-code/verify:
+    post:
+      tags: [auth]
+      operationId: mobileLoginEmailCodeVerify
+      summary: Send the e-mailed code back and sign in (mobile app)
+      description: |
+        The mobile app's copy of `POST /api/login/email-code/verify`: the same rules, answered
+        with `{ token, user }` in the body and **never** a `Set-Cookie` header.
+      security: []
+      responses:
+        '200':
+          description: Signed in. Returns a Bearer session token.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  user: { $ref: '#/components/schemas/SessionUser' }
+        '400':
+          description: A wrong or expired code (`code-invalid`).
+        '409':
+          description: No profile uses this address (`no-profile`), or the name is taken (`name-taken`).
+        '429':
+          description: Too many wrong codes (`locked`).
   /api/mobile/login/password:
     post:
       tags: [password]

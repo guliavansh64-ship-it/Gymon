@@ -97,7 +97,10 @@ describe('Server & sync', () => {
     const page = mount(<Settings page="account" />)
     const b = block(page)
     expect(b).toBeTruthy()
-    expect(rowByTitle(b, 'gym.example.com').textContent).toContain('Signed in as andi')
+    // The account, not the server address: the hostname is an operator detail and used to be
+    // printed as this row's title on every signed-in screen.
+    expect(rowByTitle(b, 'andi')).toBeTruthy()
+    expect(b.textContent).not.toContain('gym.example.com')
     expect(rowByTitle(b, 'All synced').textContent).toContain('Last synced: 5 minutes ago')
     expect(rowByTitle(b, 'Disconnect')).toBeTruthy()          // the phone's own rows sit in the block
     expect(rowByTitle(b, 'Pair again')).toBeUndefined()       // nothing to fix
@@ -126,12 +129,14 @@ describe('Server & sync', () => {
   })
 
   // A v1.3.8 phone that lost its pairing, upgraded: both rows said "This phone is not connected to a
-  // server." (Android QA, v1.3.9). The status row says it; the server row says there is no address.
-  it('a phone an earlier version unpaired says it is not connected once, and that its address is unknown', () => {
+  // server." (Android QA, v1.3.9). The status row says it, once; there is no address row any more,
+  // and the account row no longer names a server at all.
+  it('a phone an earlier version unpaired says it is not connected once, and names no address', () => {
     mocks.sync = sync('auth', { auth: true, pending: true, server: null, lastError: { status: 0, code: 'not-paired' } })
     const page = mount(<Settings page="account" />)
     const b = block(page)
-    expect(rowByTitle(b, 'Server address unknown').textContent).toContain('Signed in as andi')
+    expect(rowByTitle(b, 'andi')).toBeTruthy()
+    expect(b.textContent).not.toContain('Server address unknown')
     expect([...b.querySelectorAll('.lrow-t')].filter(el => el.textContent === 'This phone is not connected to a server.')).toHaveLength(1)
     expect(rowByTitle(b, 'Pair again')).toBeTruthy()
   })
@@ -162,7 +167,7 @@ describe('Server & sync', () => {
     await settle()
     expect(block(page)).toBeUndefined()
     const kept = rowByTitle(page, 'Changes kept for andi')
-    expect(kept.textContent).toContain('gym.example.com')
+    expect(kept.textContent).not.toContain('gym.example.com')
     expect(kept.textContent).toContain('Added back when this device connects as that account again.')
   })
 
@@ -316,7 +321,8 @@ describe('leaving the server', () => {
     mocks.signOut.mockResolvedValueOnce({ owed: true, count: 4, stashed: true })
     await act(async () => { buttonByText(sheet, 'Sign out anyway').click() })
     expect(mocks.signOut).toHaveBeenLastCalledWith({ force: true })
-    expect(mocks.navs).toEqual(['/home'])
+    // Signed out means the sign-in screen, not the home screen's empty state.
+    expect(mocks.navs).toEqual(['/login'])
 
     act(() => rowByTitle(page, 'Sign out everywhere').click())
     expect(confirm().message).toContain('Phones paired with it are disconnected and have to be paired again.')

@@ -12,7 +12,7 @@ import { useStore, hasData } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { dateLocale } from '../lib/i18n-core.js'
-import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, passwordResetRedeem } from '../lib/api.js'
+import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, passwordResetRedeem, emailCodeRequest, emailCodeRedeem } from '../lib/api.js'
 import { askAddDeviceData } from '../sheets.jsx'
 import { Row, Button } from './ui.jsx'
 import { MOBILE } from '../lib/mobile.js'
@@ -66,6 +66,12 @@ export function passwordError(e) {
     case 'last-way-in': return t('This password is the only way into your profile, so it cannot be removed.')
     case 'reset-invalid': return t('That reset code is wrong or has expired. Ask your admin for a new one.')
     case 'disabled': return t('This account has been disabled.')
+    // The e-mail code.
+    case 'mail-unavailable': return t('Sign-in by e-mail is not set up on GymOn yet. Use a passkey, a password, or a code from another device.')
+    case 'mail-failed': return t('The code could not be sent. Try again in a moment.')
+    case 'code-invalid': return t('That code is wrong or has expired. Ask for a new one.')
+    case 'too-soon': return t('A code was just sent. Give it a minute, then try again.')
+    case 'no-profile': return t('No profile uses that e-mail yet. Create one first.')
     case 'busy': return t('The server is busy. Try again in a moment.')
   }
   return e?.message || t('Sign-in failed')
@@ -160,6 +166,76 @@ export function PasswordSignInSheet({ close, onPasskey, auth }) {
   </>
 }
 export const openPasswordSignIn = (onPasskey, auth) => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} auth={auth} />)
+
+/* Sign in with the e-mail address and the six digits sent to it. Two steps, one screen: the
+   address, then the code, with the address still shown and editable so a typo costs a tap. No
+   password is set by this, and none is needed: the code proves the inbox, and that is the
+   account. `auth` is the phone app's session (lib/android-auth.js), which takes the same two
+   calls as the browser. */
+export function EmailCodeSheet({ close, auth }) {
+  const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
+  const [sent, setSent] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const mailRef = useRef(null)
+  const codeRef = useRef(null)
+  useEffect(() => { setTimeout(() => mailRef.current?.focus(), 250) }, [])
+  useEffect(() => { if (sent) codeRef.current?.focus() }, [sent])
+  const request = async ev => {
+    ev.preventDefault()
+    if (busy) return
+    const mail = email.trim()
+    if (!looksLikeEmail(mail)) { setErr(t('That is not an e-mail address.')); return }
+    setBusy(true); setErr(null)
+    try {
+      await (auth ? auth.emailCodeRequest(mail) : emailCodeRequest(mail))
+      setSent(true)
+      toast(t('Code sent. Check your inbox.'))
+    } catch (e) {
+      setErr(passwordError(e))
+    } finally { setBusy(false) }
+  }
+  const redeem = async ev => {
+    ev.preventDefault()
+    if (busy) return
+    if (!code.trim()) { setErr(t('Enter the code from the e-mail.')); return }
+    setBusy(true); setErr(null)
+    try {
+      if (auth) {
+        const session = await auth.emailCodeVerify({ email: email.trim(), code: code.trim() })
+        await auth.complete(session, { onConnected: close })
+        toast(t('Welcome back, {0}', session.user.name))
+      } else await signedIn(await emailCodeRedeem({ email: email.trim(), code: code.trim() }), close)
+    } catch (e) { setErr(passwordError(e)) }
+    finally { setBusy(false) }
+  }
+  return <>
+    <h3>{t('Sign in with e-mail')}</h3>
+    <div className="muted small" style={{ marginBottom: 14 }}>
+      {sent
+        ? t('We sent six digits to {0}. They last ten minutes.', email.trim())
+        : t('Type your e-mail address and we send you a short code. No password needed.')}
+    </div>
+    {!sent ? <form onSubmit={request} noValidate>
+      <input ref={mailRef} className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail address')} maxLength={254}
+        value={email} onChange={e => setEmail(e.target.value)} {...field} />
+      {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
+      <div style={{ height: 12 }} />
+      <Button type="submit" variant="primary" disabled={busy}>{busy ? t('Sending…') : t('Send me a code')}</Button>
+    </form> : <form onSubmit={redeem} noValidate>
+      <input ref={codeRef} className="input" name="one-time-code" inputMode="numeric" autoComplete="one-time-code" placeholder={t('Code from the e-mail')} maxLength={8}
+        value={code} onChange={e => setCode(e.target.value.replace(/[^\d]/g, ''))} style={codeStyle} />
+      {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
+      <div style={{ height: 12 }} />
+      <Button type="submit" variant="primary" disabled={busy}>{busy ? t('Checking…') : t('Sign in')}</Button>
+      <div style={{ height: 8 }} />
+      <Button type="button" variant="ghost" className="dim" onClick={() => { setSent(false); setCode(''); setErr(null) }}>
+        {t('Use a different e-mail')}</Button>
+    </form>}
+  </>
+}
+export const openEmailCodeSignIn = auth => ui().openSheet(close => <EmailCodeSheet close={close} auth={auth} />)
 /* The password half of creating a profile. Name and invite code are the caller's state, so
    switching between passkey and password on the sign-up sheet keeps what was typed. */
 export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, setCode, auth }) {

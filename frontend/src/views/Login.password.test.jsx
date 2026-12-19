@@ -77,7 +77,8 @@ describe('Login with password sign-in', () => {
     mocks.config = { allow_guest: true, password_login: true }
     let page
     await act(async () => { page = mount(<Login native />) })
-    expect(buttons(page)).toEqual(['Sign in with passkey', 'Sign in with password', 'Create new profile', 'Use a code from your other device', 'Lost access?', 'Continue without account'])
+    // Every way in on one screen; the e-mail code sits between the password and a new profile.
+    expect(buttons(page)).toEqual(['Sign in with passkey', 'Sign in with password', 'Sign in with e-mail code', 'Create new profile', 'Use a code from your other device', 'Lost access?', 'Continue without account'])
     await act(async () => button(page, 'Continue without account').click())
     expect(mocks.chooseLocalMode).toHaveBeenCalledWith({ permissionSteps: false })
     expect(mocks.navigate).toHaveBeenCalledWith('/', { replace: true })
@@ -135,6 +136,7 @@ describe('Login with password sign-in', () => {
     const noPasskeys = mount(<Login />)
     expect(noPasskeys.textContent).not.toContain("This browser doesn't support passkeys. Sign in with your name and password instead.")
     expect(buttons(noPasskeys)).toContain('Sign in with password')
+    expect(buttons(noPasskeys)).toContain('Sign in with e-mail code')
     act(() => button(noPasskeys, 'Sign in with password').click())
     const signInSheet = mount(mocks.sheets.at(-1)(() => {}))
     expect(signInSheet.querySelector('input[autocomplete="current-password"]')).toBeTruthy()
@@ -143,7 +145,7 @@ describe('Login with password sign-in', () => {
   it('next to passkeys it is a second button, and the footer no longer says "no passwords"', () => {
     mocks.config = { password_login: true, allow_guest: true }
     const page = mount(<Login />)
-    expect(buttons(page).slice(0, 3)).toEqual(['Sign in with passkey', 'Sign in with password', 'Create new profile'])
+    expect(buttons(page).slice(0, 4)).toEqual(['Sign in with passkey', 'Sign in with password', 'Sign in with e-mail code', 'Create new profile'])
     expect(page.textContent).toContain('Passkeys use your fingerprint. A password works too, where passkeys do not.')
     act(() => button(page, 'Sign in with password').click())
     const sheet = mount(mocks.sheets[0](() => {}))
@@ -157,7 +159,7 @@ describe('Login with password sign-in', () => {
     const page = mount(<Login />)
     expect(page.textContent).not.toContain("This browser doesn't support passkeys. Sign in with your name and password instead.")
     expect(page.textContent).not.toContain('Try a browser or device with passkey support.')
-    expect(buttons(page)).toEqual(['Sign in with password', 'Create new profile'])
+    expect(buttons(page)).toEqual(['Sign in with password', 'Sign in with e-mail code', 'Create new profile'])
     // Creating a profile here can only mean a password: no passkey/password choice to make.
     act(() => button(page, 'Create new profile').click())
     const sheet = mount(mocks.sheets[0](() => {}))

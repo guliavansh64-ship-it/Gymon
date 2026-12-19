@@ -19,7 +19,7 @@ WORKDIR /app
 COPY api/package.json api/package-lock.json* ./
 RUN npm ci --omit=dev --omit=optional && npm cache clean --force
 # Same module list as api/Dockerfile.
-COPY api/server.js api/push-messages.js api/nudge.js api/nudge-copy.js api/wrapped.js api/wrapped-copy.js api/checkin-reminder.js api/checkin-copy.js api/verify-error.js api/password.js api/rate-limit.js api/passkeys-store.js api/device-link.js api/watch-relay.js api/media.js api/queue.js api/sync-stamps.js api/durable.js api/admin-socket.js api/admin-auth.js api/recover.js api/net-guard.js api/permissions.js api/consent.js api/share-log.js api/tokens.js api/oauth.js api/budgets.js api/role-claims.js api/origin.js ./
+COPY api/server.js api/push-messages.js api/nudge.js api/nudge-copy.js api/wrapped.js api/wrapped-copy.js api/checkin-reminder.js api/checkin-copy.js api/verify-error.js api/password.js api/rate-limit.js api/passkeys-store.js api/device-link.js api/watch-relay.js api/media.js api/queue.js api/sync-stamps.js api/durable.js api/admin-socket.js api/admin-auth.js api/recover.js api/net-guard.js api/permissions.js api/consent.js api/share-log.js api/tokens.js api/oauth.js api/budgets.js api/role-claims.js api/origin.js api/email-code.js ./
 COPY api/coach ./coach
 COPY api/library ./library
 COPY api/notifications ./notifications

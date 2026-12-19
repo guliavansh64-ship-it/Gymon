@@ -8,6 +8,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { _setLangState } from '../lib/i18n-core.js'
 import { ConnectSheet } from './MobileOnboarding.jsx'
+import { GYMON_SERVER } from '../lib/remote.js'
 
 let root, host
 const type = (el, value) => act(() => {
@@ -33,8 +34,8 @@ describe('ConnectSheet', () => {
     useStore.setState({ connectToServer })
     const close = vi.fn()
     act(() => root.render(<ConnectSheet close={close} />))
-    const [url, code] = host.querySelectorAll('input')
-    type(url, 'gym.example.com')
+    // One server, so there is no address to type: the code is the only field on this step.
+    const [code] = host.querySelectorAll('input')
     type(code, 'abcd2345')
     await act(async () => { connectButton().click() })
     const alert = host.querySelector('[role="alert"]')
@@ -44,6 +45,6 @@ describe('ConnectSheet', () => {
     await act(async () => { connectButton().click() })
     expect(host.querySelector('[role="alert"]')).toBeNull()
     expect(close).toHaveBeenCalled()
-    expect(connectToServer).toHaveBeenLastCalledWith('gym.example.com', 'ABCD2345', expect.any(Function))
+    expect(connectToServer).toHaveBeenLastCalledWith(GYMON_SERVER, 'ABCD2345', expect.any(Function))
   })
 })

@@ -66,6 +66,7 @@ import { currentConsent } from './consent.js';
 import { createNotificationSystem } from './notifications/index.js';
 import { notificationRoutes } from './notifications/routes.js';
 import { ContactVerificationService, contactRoutes } from './notifications/contact-routes.js';
+import { createEmailCodes, emailCodeMessage } from './email-code.js';
 import { SubscriptionSystem } from './subscriptions/core.js';
 import { subscriptionRoutes } from './subscriptions/routes.js';
 import { createAdminDeletionGuard } from './admin/deletion-guard.js';
@@ -288,6 +289,19 @@ const contactVerification = new ContactVerificationService({
   db, saveDb, secret: SECRET, config: notificationSystem.config,
   deliveryLogger: notificationSystem.logger, notifications: notificationSystem.manager, subscriptions: subscriptionSystem,
 });
+/* ---------- sign in with an e-mail code ---------- */
+// The six digits go out through the admin's SMTP provider (notifications/). Without one there is
+// no way to deliver them, so the route says so instead of pretending a message went out.
+const emailCodes = createEmailCodes({ db, saveDb, secret: SECRET });
+const emailProvider = () => notificationSystem.config.state.providers.smtp;
+const emailCodeReady = () => { const p = emailProvider(); return !!(p && p.enabled && p.host && p.senderEmail); };
+async function sendEmailCode(email, code) {
+  // The provider the admin saved in Notifications → SMTP; the manager picks it as the email client
+  // whenever SMTP is on, and the sender name comes from that same card.
+  const { subject, text } = emailCodeMessage({ code });
+  return notificationSystem.manager.client('smtp').send({ to: email, subject, text });
+}
+
 let adminSettings = createAdminSettings({ dataDir: DATA });
 const adminCatalogue = createAdminCatalogue({ dataDir: DATA });
 const adminBackups = createAdminBackups({ dataDir: DATA });
@@ -956,7 +970,7 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 // POST /api/mobile/register/password) are also exempt for the mobile WebView origin: credentials
 // are in the JSON body, and the response returns { token, user } in the body with no Set-Cookie
 // header (cross-site forms/no-cors fetches cannot read the response body or set a cookie).
-const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'POST /api/watch/redeem', 'POST /api/watch/box', 'POST /api/oidc/app/redeem', 'PUT /api/token/data', 'POST /api/mobile/login/password', 'POST /api/mobile/register/password', 'POST /api/subscription/webhook/{provider}']);
+const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'POST /api/watch/redeem', 'POST /api/watch/box', 'POST /api/oidc/app/redeem', 'PUT /api/token/data', 'POST /api/mobile/login/password', 'POST /api/mobile/register/password', 'POST /api/mobile/login/email-code', 'POST /api/mobile/login/email-code/verify', 'POST /api/subscription/webhook/{provider}']);
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -968,7 +982,8 @@ const PASSKEY_ROUTES = new Set([
 // device code in the body is the credential, never a Bearer.
 const SIGN_IN_ROUTES = new Set([
   'POST /api/login/password', 'POST /api/register/password', 'POST /api/login/password-reset',
-  'POST /api/device-link/options', 'POST /api/device-link/verify'
+  'POST /api/device-link/options', 'POST /api/device-link/verify',
+  'POST /api/login/email-code', 'POST /api/login/email-code/verify'
 ]);
 // A verify error as the answer's body: a passkey made at an address that is not ORIGIN/RP_ID gets
 // the same `code` as the origin check's 403, so the app explains both alike.
@@ -1349,6 +1364,8 @@ setInterval(() => { AUTH_BURST.sweep(); ADDR_FAILS.sweep(); ACCOUNT_FAILS.sweep(
 const THROTTLED = {
   'POST /api/login/password': 'password', 'POST /api/login/password-reset': 'password',
   'POST /api/register/password': 'signup',
+  'POST /api/login/email-code': 'emailcode', 'POST /api/login/email-code/verify': 'emailcode',
+  'POST /api/mobile/login/email-code': 'emailcode', 'POST /api/mobile/login/email-code/verify': 'emailcode',
   'POST /api/mobile/login/password': 'password', 'POST /api/mobile/register/password': 'signup',
   'POST /api/account/password': 'password', 'DELETE /api/account/password': null,
   // Setting an e-mail only spends the budget and asks the address's e-mail pause; an address
@@ -1771,6 +1788,87 @@ function removeAccount(u) {
   try { library.removeUser(u.id); } catch (e) { console.error('library: could not withdraw items of', u.id, e.message); }
   saveDb();
 }
+
+const emailCodeRoutes = {
+  /* ---------- sign in with an e-mail code ----------
+   Two calls: ask for the code, then send it back. Six digits, ten minutes, five wrong guesses
+   and it is burned. Every answer for an address is the same whether or not a profile uses it,
+   so asking never says who has an account here — the one exception is `registered`, which only
+   a caller who already holds the address ever gets, and which the app needs to offer "create a
+   profile" rather than failing at the last step. */
+  'POST /api/login/email-code': async (req, res, { mobile = false } = {}) => {
+    const body = await readBody(req);
+    const email = normalizeEmail(body.email);
+    if (!email) return json(res, 400, EMAIL_ERRORS.invalid);
+    if (addressPaused(req, res, 'emailcode')) return;
+    if (!emailCodeReady()) {
+      audit(req, 'auth.emailcode.fail', { ok: false, msg: 'mail-not-configured' });
+      return json(res, 503, { error: 'sign-in by e-mail is not set up on this server yet', code: 'mail-unavailable' });
+    }
+    const made = await emailCodes.issue(email);
+    if (made.status === 'wait') return json(res, 429, { error: 'a code was just sent, or too many were', code: 'too-soon', retryAfter: made.retryAfter }, { 'Retry-After': String(made.retryAfter) });
+    if (made.status !== 'sent') return json(res, 400, EMAIL_ERRORS.invalid);
+    try {
+      await sendEmailCode(email, made.code);
+    } catch (e) {
+      emailCodes.forget(email);
+      audit(req, 'auth.emailcode.fail', { ok: false, msg: 'send-failed' });
+      console.error('email code: could not send to', maskEmail(email), e.message);
+      return json(res, 503, { error: 'the code could not be sent, try again in a moment', code: 'mail-failed' });
+    }
+    audit(req, 'auth.emailcode.sent', { ok: true, msg: maskEmail(email) });
+    const registered = db.users.some(u => u.email === email);
+    json(res, 200, { ok: true, sent: true, registered, ...(mobile ? { mobileSession: true } : {}) });
+  },
+
+  // The code back. An address with a profile signs it in; a new one creates it, with the name
+  // the app asks for, under the same registration, invite and name rules as every other sign-up.
+  'POST /api/login/email-code/verify': async (req, res, { mobile = false } = {}) => {
+    const body = await readBody(req);
+    const email = normalizeEmail(body.email);
+    const mode = body.mode === 'register' ? 'register' : 'login';
+    if (!email) return json(res, 400, EMAIL_ERRORS.invalid);
+    if (addressPaused(req, res, 'emailcode')) return;
+    const tried = emailCodes.redeem(email, body.code);
+    if (tried.status !== 'ok') {
+    // Only a wrong guess is this caller's doing; an expired or used code is not counted, or
+    // anyone could lock an address out of its own next code.
+    if (tried.status === 'wrong' || tried.status === 'locked') strikeAddress(req, 'emailcode');
+    audit(req, 'auth.emailcode.fail', { ok: false, msg: tried.status });
+    if (tried.status === 'locked') return json(res, 429, { error: 'too many wrong codes, ask for a new one', code: 'locked', retryAfter: 600 }, { 'Retry-After': '600' });
+    return json(res, 400, { error: 'that code is wrong or has expired', code: 'code-invalid' });
+    }
+    let user = db.users.find(u => u.email === email) || null;
+    if (!user) {
+    if (mode !== 'register') return json(res, 409, { error: 'no profile uses this address yet', code: 'no-profile' });
+    if (!effectiveRegistrationEnabled()) return json(res, 403, { error: 'new account registration is disabled', code: 'registration-disabled' });
+    const name = text(body.name).trim().slice(0, 40);
+    if (!name) return json(res, 400, { error: 'name required', code: 'missing' });
+    if (nameTaken(name)) return json(res, 409, { error: 'another profile already signs in with this name', code: 'name-taken' });
+    const created = new Date().toISOString();
+    user = { id: crypto.randomBytes(12).toString('base64url'), name, created, email, lastLoginAt: Date.now(), lastLoginMethod: 'email-code' };
+    claimFirstAdmin(req, user);
+    db.users.push(user);
+    saveDb();
+    audit(req, 'auth.register.ok', { user, msg: 'email-code' });
+    return sendSignIn(req, res, user);
+    }
+    if (user.disabled) {
+    audit(req, 'auth.emailcode.fail', { ok: false, user, msg: 'account-disabled' });
+    return json(res, 403, { error: 'this account has been disabled', code: 'disabled' });
+    }
+    if (oidcOnlyRefused(res, user)) return;
+    user.lastLoginAt = Date.now();
+    user.lastLoginMethod = 'email-code';
+    saveDb();
+    audit(req, 'auth.emailcode.ok', { user });
+    sendSignIn(req, res, user);
+  },
+
+  // The phone app's own copies: the same two calls, answered with a bearer token, no cookie.
+  'POST /api/mobile/login/email-code': async (req, res) => emailCodeRoutes['POST /api/login/email-code'](req, res, { mobile: true }),
+  'POST /api/mobile/login/email-code/verify': async (req, res) => emailCodeRoutes['POST /api/login/email-code/verify'](req, res, { mobile: true }),
+};
 
 const passwordRoutes = {
   'POST /api/login/password': async (req, res, { mobile = false } = {}) => {
@@ -2786,6 +2884,7 @@ const routes = {
       invite_only: inviteOnly, allow_guest: allowGuest,
       signed_in: !!sessUser,
       ...(passwordLogin ? { password_login: true } : {}),
+      ...(emailCodeReady() ? { email_code: true } : {}),
       ...(sessUser ? { gzip_body: true } : {}),
       ...(API_TOKENS && sessUser ? { api_tokens: true, ...(MCP_ON ? { mcp: true } : {}) } : {}),
       ...(oidcApi ? { oidc: { label: OIDC.label, ...(OIDC.only ? { only: true } : {}) } } : {}),
@@ -3336,6 +3435,10 @@ const routes = {
 
   // Absent entirely while PASSWORD_LOGIN is off, so each of them is a plain 404.
   ...(PASSWORD_LOGIN ? passwordRoutes : {}),
+  // Signing in with an e-mail code is its own way in: it does not need passwords turned on, only
+  // a mail provider. The SMS/WebView pair is exempt from CSRF because the token comes back in the
+  // body and no cookie is set.
+  ...emailCodeRoutes,
 
   // Always there: more passkeys and device links need nothing an instance has to switch on.
   ...passkeyRoutes,

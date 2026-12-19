@@ -58,7 +58,8 @@ import { startWebSignIn, takeOidcReturn } from '../lib/oidc.js'
 describe('Login with an identity provider', () => {
   it('no oidc in the config: no provider button', () => {
     const page = mount(<Login />)
-    expect(buttons(page).some(b => /Sign in with (?!passkey)/.test(b))).toBe(false)
+    // The e-mail code is one of the app's own ways in, not a provider's.
+    expect(buttons(page).some(b => /Sign in with (?!passkey|e-mail)/.test(b))).toBe(false)
   })
 
   it('offers the provider first, passkeys still there, and leaves for it on a tap', () => {

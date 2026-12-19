@@ -293,10 +293,12 @@ export function ServerSyncSection({ children }) {
     try { await syncNowWithToast() } finally { setBusy(false) }
   }
   return <Section title={t('Server & sync')}>
-    {/* No address: a phone an earlier version unpaired. The status row below already says it is
-        not connected; this row only says which server, and there is none to name. */}
-    <Row icon={embedded ? 'lock' : 'globe'} iconTint="var(--blue)" title={embedded ? t('On this device') : (sync.server ? hostOf(sync.server) : t('Server address unknown'))}
-      subtitle={t('Signed in as {0}', user.name)} />
+    {/* Which account, not which server. The address is an operator's business, and it read as
+        debug output at the top of every account screen (the host was the row's title). A phone
+        kept on the device says so instead, and a pairing that lost its address needs no row of
+        its own: the status row below already says it is not connected. */}
+    <Row icon={embedded ? 'lock' : 'person'} iconTint="var(--blue)" title={embedded ? t('On this device') : user.name}
+      subtitle={embedded ? t('Signed in as {0}', user.name) : null} />
     <Row icon={view.icon} iconTint={TINT[view.tone]} title={view.line} subtitle={sub} className="sync-status" />
     <Row icon="reset" iconTint="var(--acc)" title={busy ? t('Syncing…') : t('Sync now')} onClick={now} />
     {MOBILE && !embedded && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
@@ -350,7 +352,7 @@ export function KeptChangesRows() {
   })
   return rows.map(k => <Row key={(k.server || '') + '|' + k.uid} icon="history" iconTint="var(--orange)"
     title={t('Changes kept for {0}', k.name || k.uid)}
-    subtitle={(k.server ? hostOf(k.server) + ' · ' : '') + t('Added back when this device connects as that account again.')}
+    subtitle={t('Added back when this device connects as that account again.')}
     accessory="chevron"
     onClick={() => menuSheet({ title: t('Changes kept for {0}', k.name || k.uid), items: [
       { icon: 'download', label: t('Save as a backup file'), onClick: () => save(k) },

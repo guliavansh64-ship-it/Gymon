@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defaultServerUrl, lastServerUrl, normalizeServerUrl, rememberServerUrl } from './remote.js'
+import { GYMON_SERVER, defaultServerUrl, lastServerUrl, normalizeServerUrl, rememberServerUrl } from './remote.js'
 
 // The pairing flow lives or dies on this being forgiving about what someone types on a phone
 // keyboard, while still refusing input that can't possibly be a server address.
@@ -28,28 +28,27 @@ describe('normalizeServerUrl', () => {
   })
 })
 
-// The connect sheet used to open with an empty box every time, even for a phone that had been
-// paired before. It now starts with a server it can actually name: the one the build was made
-// for, else the last address typed here.
-describe('the address the connect sheet starts with', () => {
+// The connect sheet used to open with an address box. GymOn is one service now: the sheet starts
+// with GymOn's own server always, and an address typed in an earlier version changes nothing.
+describe('the server the connect sheet starts with', () => {
   beforeEach(() => { localStorage.clear(); vi.unstubAllEnvs() })
   afterEach(() => { localStorage.clear(); vi.unstubAllEnvs() })
 
-  it('is empty on a phone that never had a server', () => {
+  it('is GymOn itself on a phone that never had a server', () => {
     expect(lastServerUrl()).toBe('')
-    expect(defaultServerUrl()).toBe('')
+    expect(defaultServerUrl()).toBe(GYMON_SERVER)
+    expect(GYMON_SERVER).toBe('https://gymon.toolsnetwork.online')
   })
 
-  it('remembers the last address typed, normalized the way the pairing would send it', () => {
+  it('stays GymOn itself after another address was typed once', () => {
     expect(rememberServerUrl(' http://192.168.1.20:8080/ ')).toBe('http://192.168.1.20:8080')
     expect(lastServerUrl()).toBe('http://192.168.1.20:8080')
-    expect(defaultServerUrl()).toBe('http://192.168.1.20:8080')
+    expect(defaultServerUrl()).toBe(GYMON_SERVER)
   })
 
-  it('prefers the server this build was made for (VITE_DEFAULT_SERVER)', () => {
-    rememberServerUrl('https://old.example.com')
+  it('ignores a build-time address too: one server, everywhere', () => {
     vi.stubEnv('VITE_DEFAULT_SERVER', 'gym.example.com')
-    expect(defaultServerUrl()).toBe('https://gym.example.com')
+    expect(defaultServerUrl()).toBe(GYMON_SERVER)
   })
 
   it('refuses to remember something that is not an address', () => {

@@ -23,7 +23,7 @@ import { countChanges, syncFingerprint } from '../lib/sync-changes.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
 import { appBase } from '../lib/app-base.js'
 import { linkTokenFromSearch, stripLinkFromUrl } from '../lib/device-link.js'
-import { loadRemote, chooseLocal, forgetRemote, connect, connectWithProvider, connectWithPassword, normalizeServerUrl, renewToken, saveMobileSignIn } from '../lib/remote.js'
+import { loadRemote, chooseLocal, forgetRemote, connect, connectWithProvider, connectWithPassword, connectWithEmailCode, normalizeServerUrl, renewToken, saveMobileSignIn } from '../lib/remote.js'
 import { isEmbeddedSession } from '../lib/android-embedded-server.js'
 import { takeOidcReturn } from '../lib/oidc.js'
 import { loadCfAccess, reloadCfAccess } from '../lib/cf-access.js'
@@ -2231,6 +2231,14 @@ export const useStore = create((set, get) => {
     async connectWithPassword(url, opts, ask) {
       const user = await connectWithPassword(url, opts)
       await get().afterConnect(user, url, ask)
+    },
+    // The e-mail code from the phone app. Asking for one changes nothing here; sending it back
+    // signs this phone in and keeps the session like any other way in.
+    async connectWithEmailCode(url, opts, ask) {
+      const user = await connectWithEmailCode(url, opts)
+      if (!user) return null
+      await get().afterConnect(user, url, ask)
+      return user
     },
     async completeMobileSignIn(base, session, ask, opts = {}) {
       const user = await saveMobileSignIn(base, session)

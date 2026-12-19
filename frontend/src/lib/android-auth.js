@@ -8,7 +8,7 @@ import {
 } from './api.js'
 import { MOBILE } from './mobile.js'
 import { t } from './i18n-core.js'
-import { normalizeServerUrl, rememberServerUrl, requireMobileSession } from './remote.js'
+import { GYMON_SERVER, rememberServerUrl, requireMobileSession } from './remote.js'
 import { EMBEDDED_PASSKEY_RP_ID } from './android-embedded-server.js'
 
 export const FALLBACK_ANDROID_SERVER = 'http://127.0.0.1:3000'
@@ -26,8 +26,10 @@ function isLoopbackUrl(url) {
   try { return isLoopbackHost(new URL(url).hostname) } catch { return false }
 }
 
+// The same one server lib/remote.js names: a build-time override here and not there would make
+// the phone pair with one host and show another.
 function configuredAndroidServer() {
-  return normalizeServerUrl(import.meta.env.VITE_DEFAULT_SERVER || '') || ''
+  return GYMON_SERVER
 }
 
 export function initialAndroidServer() {
@@ -107,6 +109,10 @@ export function androidAuth(base, complete) {
     passwordLogin: (name, password) => withFallback(target => mobilePasswordLogin(target, name, password)),
     passwordRegister: (name, password, code, email) => withFallback(target => mobilePasswordRegister(target, name, password, code, email)),
     passwordResetRedeem: (name, code, next) => post('/api/login/password-reset', { name, code, next }),
+    // The e-mail code: asking for one, then sending back the six digits for a bearer session.
+    emailCodeRequest: email => post('/api/mobile/login/email-code', { email }),
+    emailCodeVerify: ({ email, code, name }) => post('/api/mobile/login/email-code/verify', { email, code, ...(name ? { name } : {}) }),
+    get base() { return activeBase },
     deviceOptions: code => optionsFor('device-link', { code }),
     createPasskey: options => prompt(activeBase, options, true),
     deviceVerify: body => post('/api/device-link/verify', body),

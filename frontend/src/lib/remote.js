@@ -3,7 +3,7 @@
 // an already self-hosted openGym server instead of keeping data device-local.
 //
 // Direct Android sign-in and browser pairing both store a bearer session for the selected server.
-import { pairRedeem, mobilePasswordLogin, mobilePasswordRegister, setRemoteAuth } from './api.js'
+import { pairRedeem, mobilePasswordLogin, mobilePasswordRegister, mobileEmailCodeRequest, mobileEmailCodeRedeem, setRemoteAuth } from './api.js'
 import { phoneSignIn } from './oidc-app.js'
 import { loadRemoteFile, saveRemoteFile } from './mobile.js'
 import { clearCfAccess } from './cf-access.js'
@@ -40,10 +40,15 @@ export function rememberServerUrl(raw) {
   return base
 }
 
-// What the connect sheet starts with: this build's own server, when it was made for one
-// (VITE_DEFAULT_SERVER at build time, docs/MOBILE.md), else the last address typed here.
+// The one server the app talks to. GymOn ships as a service, not as a server picker: the app
+// and the site always meet at this address, so nobody is ever asked for one and none is shown.
+export const GYMON_SERVER = 'https://gymon.toolsnetwork.online'
+
+// What the connect sheet starts with. It used to be a build-time address (VITE_DEFAULT_SERVER)
+// or whatever was last typed; the address is fixed now, and this stays as the single place that
+// answers "which server" for every screen.
 export function defaultServerUrl() {
-  return normalizeServerUrl(import.meta.env.VITE_DEFAULT_SERVER || '') || lastServerUrl()
+  return GYMON_SERVER
 }
 
 export async function loadRemote() {
@@ -98,6 +103,18 @@ export async function connectWithProvider(rawUrl, label, signIn = phoneSignIn) {
   const base = rememberServerUrl(rawUrl)
   if (!base) throw new Error('Enter a valid server address')
   const { token, user } = await signIn(base, label)
+  setRemoteAuth(base, token)
+  await saveRemoteFile({ mode: 'remote', base, token, user })
+  return user
+}
+
+// Or from the phone app with an e-mail address and the code it receives. Two steps, the same as
+// the browser: ask for the code, then send it back and keep the session it returns.
+export async function connectWithEmailCode(rawUrl, { step, email, code = '', name = '' } = {}) {
+  const base = rememberServerUrl(rawUrl)
+  if (!base) throw new Error('Enter a valid server address')
+  if (step === 'request') return mobileEmailCodeRequest(base, email)
+  const { token, user } = await mobileEmailCodeRedeem(base, { email, code, name, mode: name ? 'register' : 'login' })
   setRemoteAuth(base, token)
   await saveRemoteFile({ mode: 'remote', base, token, user })
   return user

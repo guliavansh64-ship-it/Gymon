@@ -12,7 +12,7 @@ import BrandLogo from '../components/BrandLogo.jsx'
 import LanguageChip from '../components/LanguageChip.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
-import { passwordOn, PasswordRegisterForm, openPasswordSignIn } from '../components/PasswordAuth.jsx'
+import { passwordOn, PasswordRegisterForm, openPasswordSignIn, openEmailCodeSignIn } from '../components/PasswordAuth.jsx'
 import { openDeviceLinkRedeem } from '../components/Passkeys.jsx'
 import { openLostAccess } from '../components/LostAccess.jsx'
 import { ConnectSheet } from './MobileOnboarding.jsx'
@@ -164,6 +164,9 @@ export default function Login({ native = androidLogin } = {}) {
     : withAuth((auth, base) => useUI.getState().openSheet(close => <RegisterSheet close={close} auth={auth} server={base} initialConfig={serverCapabilities} />))
   const password = () => needsServer ? openServerConnect('password', 'signin')
     : native ? withAuth(auth => openPasswordSignIn(undefined, auth)) : openPasswordSignIn()
+  // The e-mail code: the address and six digits, no password to remember. Works on a server that
+  // has a mail provider set up; the sheet says so plainly when it does not.
+  const emailCode = () => needsServer ? openServerConnect('code') : native ? withAuth(auth => openEmailCodeSignIn(auth)) : openEmailCodeSignIn()
   const deviceCode = () => needsServer ? openServerConnect('code') : native ? withAuth(auth => openDeviceLinkRedeem({ auth })) : openDeviceLinkRedeem()
   const lost = () => needsServer ? openServerConnect('code') : native ? openLostAccess({ onCode: deviceCode }) : openLostAccess()
   // Sign in with the identity provider (OIDC): first where the server offers it, the only button
@@ -272,10 +275,16 @@ export default function Login({ native = androidLogin } = {}) {
         <div style={{ height: 10 }} />
       </>}
       {ssoButton}
+      {/* Every way in, on one screen: a passkey (or, where this browser has none, the password
+          takes its place as the primary button), the e-mail code, a pairing code from a device
+          already signed in, and the recovery path. Nothing is hidden because another way in
+          exists; only what this browser cannot do at all stays off the screen. */}
       {passkeys ? <>
         <Button variant={sso ? undefined : 'primary'} icon="fingerprint" onClick={signIn} disabled={signingIn} aria-busy={signingIn || undefined}>{t('Sign in with passkey')}</Button>
         <div style={{ height: 10 }} />
         {pwOn && <><Button icon="key" onClick={password}>{t('Sign in with password')}</Button><div style={{ height: 10 }} /></>}
+        <Button icon="envelope" onClick={emailCode}>{t('Sign in with e-mail code')}</Button>
+        <div style={{ height: 10 }} />
         <Button icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
         {/* Already signed in on another device: a code from there gives this one a passkey of
             its own (#95), instead of a new, empty profile. */}
@@ -283,20 +292,16 @@ export default function Login({ native = androidLogin } = {}) {
         <Button variant="ghost" className="dim" icon="qr" onClick={deviceCode}>{t('Use a code from your other device')}</Button>
         {/* No device signs you in any more (#584): what to try, and where a recovery code goes. */}
         <Button variant="ghost" className="dim" onClick={lost}>{t('Lost access?')}</Button>
-        {canGuest && <div style={{ height: 4 }} />}
-      </> : pwOn ? <>
+      </> : <>
+        {/* No passkey here: the password is the primary road in, with the e-mail code beside it.
+            The device-code recovery path cannot work without passkeys. */}
         {sso && <div style={{ height: 4 }} />}
-        {/* Keep the same clean action stack as the website. On browsers without passkeys,
-            password sign-in is the primary option; the device-code recovery path cannot work. */}
-        <Button variant="primary" icon="key" onClick={password}>{t('Sign in with password')}</Button>
+        <Button variant={sso ? undefined : 'primary'} icon="key" onClick={password}>{t('Sign in with password')}</Button>
+        <div style={{ height: 10 }} />
+        <Button icon="envelope" onClick={emailCode}>{t('Sign in with e-mail code')}</Button>
         <div style={{ height: 10 }} />
         <Button icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
-        {canGuest && <div style={{ height: 10 }} />}
-      </> : sso ? null : <div className="card small muted" style={{ textAlign: 'start' }}>{canGuest
-        ? t("This browser doesn't do passkeys, but you can still use GymOn locally on this device.")
-        // Without passkeys and without the guest entrance there is no way in from this browser,
-        // so say that plainly instead of offering a local profile that cannot be created.
-        : t("This browser doesn't support passkeys, and this instance requires an account. Try a browser or device with passkey support.")}</div>}
+      </>}
       {canGuest && <Button variant="ghost" className="dim" onClick={continueGuest}>{t('Continue without account')}</Button>}
       <div className="dim small" style={{ marginTop: 26, lineHeight: 1.5 }}>{!passkeys ? t('Sign in with your name and password on this browser.') : pwOn ? t('Passkeys use {0}. A password works too, where passkeys do not.', bio()) : t('Passkeys use {0}. No passwords to remember.', bio())}<br />{t('Each profile keeps its own plan, workouts & body weight.')}</div>
     </div>

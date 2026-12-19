@@ -11,7 +11,7 @@ import LanguageChip from '../components/LanguageChip.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 import { MIN_PASSWORD, looksLikeEmail, passwordError } from '../components/PasswordAuth.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
-import { normalizeServerUrl, defaultServerUrl } from '../lib/remote.js'
+import { normalizeServerUrl, defaultServerUrl, GYMON_SERVER } from '../lib/remote.js'
 import { loadCfAccess, saveCfAccess } from '../lib/cf-access.js'
 import { useSheetKeyboard } from '../lib/use-sheet-keyboard.js'
 import { useOfflineBuild } from '../lib/use-offline-build.js'
@@ -57,23 +57,21 @@ const openCfAccess = server => useUI.getState().openSheet(close => <CfAccessShee
 
 // A server behind Cloudflare Access (lib/cf-access.js): the service token that lets this phone
 // through, entered before pairing because the pairing request has to get through as well. It is
-// saved with the address of its server and only ever sent there, so the sheet asks for that
-// address too and says it: a stored token shows the server it belongs to, not `server`.
-export function CfAccessSheet({ close, server = '' }) {
-  const [addr, setAddr] = useState(typeof server === 'string' ? server : '')
+// saved for the one server the app talks to and only ever sent there, so there is no address to
+// type here and none to show: `server` is kept for callers that pass one, and ignored.
+export function CfAccessSheet({ close, server: _server = '' }) {
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
   const [had, setHad] = useState(false)
   const [busy, setBusy] = useState(false)
-  const addrRef = useRef(null)
-  const onFocus = useSheetKeyboard(addrRef, true, { reveal: true })
-  const origin = normalizeServerUrl(addr)
+  const idRef = useRef(null)
+  const onFocus = useSheetKeyboard(idRef, true, { reveal: true })
+  const origin = GYMON_SERVER
   useEffect(() => {
-    loadCfAccess().then(c => { if (c && !c.unreadable) { setClientId(c.clientId); setClientSecret(c.clientSecret); setHad(true); if (c.origin) setAddr(c.origin) } })
+    loadCfAccess().then(c => { if (c && !c.unreadable) { setClientId(c.clientId); setClientSecret(c.clientSecret); setHad(true) } })
   }, [])
   const save = async (id, secret) => {
     if (!!id.trim() !== !!secret.trim()) { useUI.getState().toast(t('Enter both the Client ID and the Client Secret')); return }
-    if (id.trim() && !origin) { useUI.getState().toast(t('Enter the address of the server this token is for')); return }
     setBusy(true)
     try {
       const saved = await saveCfAccess({ clientId: id, clientSecret: secret, server: origin })
@@ -85,15 +83,9 @@ export function CfAccessSheet({ close, server = '' }) {
   return <div className="kb-lift">
     <h3>{t('Cloudflare Access')}</h3>
     <div className="muted small" style={{ marginBottom: 14 }}>
-      {t('Only if your server is behind Cloudflare Access: the service token this phone sends with every request to it. Kept in this phone’s secure storage.')}
+      {t('Only if your GymOn is behind Cloudflare Access: the service token this phone sends with every request. Kept in this phone’s secure storage.')}
     </div>
-    <input ref={addrRef} className="input" placeholder={t('Server address (e.g. gym.example.com)')} value={addr} aria-label={t('Server address (e.g. gym.example.com)')}
-      onFocus={onFocus} onChange={e => setAddr(e.target.value)} autoCapitalize="none" autoCorrect="off" inputMode="url" />
-    {origin && <div className="dim small" role="note" style={{ marginTop: 8, lineHeight: 1.45, overflowWrap: 'anywhere' }}>
-      {t('Sent only to {0}, never to another server.', new URL(origin).host)}
-    </div>}
-    <div style={{ height: 10 }} />
-    <input className="input" placeholder="CF-Access-Client-Id" value={clientId} onFocus={onFocus}
+    <input ref={idRef} className="input" placeholder="CF-Access-Client-Id" value={clientId} onFocus={onFocus}
       onChange={e => setClientId(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
     <div style={{ height: 10 }} />
     <input className="input" type="password" placeholder="CF-Access-Client-Secret" value={clientSecret} onFocus={onFocus}
@@ -111,10 +103,10 @@ export function CfAccessSheet({ close, server = '' }) {
 // address it had is filled in when it still has one, so only the new code is left to type, and
 // the sheet says that what the phone kept is merged, not replaced.
 export function ConnectSheet({ close, initialUrl = '', again = false, initialAuthMode = 'code', initialPwMode = 'signin' }) {
-  const { connectToServer, connectWithProvider, connectWithPassword } = useStore()
-  // Filled where the app knows a server: the one this build was made for, or the address last
-  // typed here. Empty only on a phone that never had either.
-  const [url, setUrl] = useState(() => initialUrl || defaultServerUrl())
+  const { connectToServer, connectWithProvider, connectWithPassword, connectWithEmailCode } = useStore()
+  // The app has one server. `initialUrl` is the base this phone is already paired to (the sheet
+  // says "pair again"); it is never typed and never shown, and a fresh install uses GymOn's own.
+  const url = normalizeServerUrl(initialUrl) || defaultServerUrl()
   const [authMode, setAuthMode] = useState(initialAuthMode) // 'code' | 'password'
   const [pwMode, setPwMode] = useState(initialPwMode)       // 'signin' | 'register'
   const [code, setCode] = useState('')
@@ -123,34 +115,63 @@ export function ConnectSheet({ close, initialUrl = '', again = false, initialAut
   const [inviteCode, setInviteCode] = useState('')
   const [pw, setPw] = useState('')
   const [againPw, setAgainPw] = useState('')
+  const [mailCode, setMailCode] = useState('')
+  const [mailSent, setMailSent] = useState(false)
   const [busy, setBusy] = useState(false)
   // Why the last try failed, under the fields: a toast is gone in two seconds, too soon to read
   // "the server was reached but refused the app's request" and act on it (#329).
   const [error, setError] = useState('')
-  const ref = useRef(null)
   const codeRef = useRef(null)
   // The sheet stands on the keyboard and scrolls the focused field into view itself (index.css
   // .kb-lift). On iOS the code field went out of sight above the screen (TestFlight build 26):
   // the sheet sat at the bottom under the keys, so WebKit scrolled the pinned page to reach the
   // field, and the first focus came 250 ms into the sheet's 340 ms slide-up, measured on a
   // sheet still moving. The autofocus now waits for the sheet to land.
-  const onFocus = useSheetKeyboard(ref, true, { reveal: true })
+  // The pairing code is the first field now (no address above it), so `ref` and `codeRef` are the
+  // same box; both names stay so a caller that asks for "the code" keeps meaning it.
+  const onFocus = useSheetKeyboard(codeRef, true, { reveal: true })
   useEffect(() => {
-    const tm = setTimeout(() => (initialUrl ? codeRef : ref).current?.focus(), SHEET_SETTLE_MS)
+    const tm = setTimeout(() => codeRef.current?.focus(), SHEET_SETTLE_MS)
     return () => clearTimeout(tm)
   }, [])
   const go = async () => {
-    if (!url.trim() || !code.trim()) { useUI.getState().toast(t('Enter your server address and the code')); return }
+    if (!code.trim()) { useUI.getState().toast(t('Enter the pairing code')); return }
     setBusy(true)
     setError('')
-    try { await connectToServer(url.trim(), code.trim(), askAddDeviceData); close(); useUI.getState().toast(t('Connected')) }
+    try { await connectToServer(url, code.trim(), askAddDeviceData); close(); useUI.getState().toast(t('Connected')) }
     catch (e) { setError(e.message || t('Could not connect')) }
+    finally { setBusy(false) }
+  }
+  // The e-mail code: a profile with an address gets six digits in its inbox and types them here,
+  // rather than going through a pairing code made on another screen.
+  const sendMailCode = async () => {
+    const mail = email.trim()
+    if (!looksLikeEmail(mail)) { setError(t('That is not an e-mail address.')); return }
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await connectWithEmailCode(url, { step: 'request', email: mail })
+      setMailSent(true)
+    } catch (e) { setError(passwordError(e)) }
+    finally { setBusy(false) }
+  }
+  const redeemMailCode = async ev => {
+    ev.preventDefault()
+    if (busy) return
+    if (!mailCode.trim()) { setError(t('Enter the code from the e-mail.')); return }
+    setBusy(true)
+    setError('')
+    try {
+      await connectWithEmailCode(url, { step: 'verify', email: email.trim(), code: mailCode.trim(), ...(pwMode === 'register' ? { name: name.trim() } : {}) }, askAddDeviceData)
+      close()
+      useUI.getState().toast(t('Connected'))
+    } catch (e) { setError(passwordError(e)) }
     finally { setBusy(false) }
   }
   const goPassword = async ev => {
     ev.preventDefault()
     if (busy) return
-    if (!url.trim()) { setError(t('Enter your server address')); return }
     const n = name.trim()
     const mail = email.trim()
     const isReg = pwMode === 'register'
@@ -170,7 +191,7 @@ export function ConnectSheet({ close, initialUrl = '', again = false, initialAut
       const fn = useStore.getState().connectWithPassword || connectWithPassword
       if (typeof fn !== 'function') throw new Error(t('Could not connect'))
       await fn(
-        url.trim(),
+        url,
         isReg
           ? { mode: 'register', name: n, password: pw, code: inviteCode.trim(), email: mail }
           : { mode: 'login', name: n, password: pw },
@@ -193,25 +214,19 @@ export function ConnectSheet({ close, initialUrl = '', again = false, initialAut
     finally { setBusy(false) }
   }
   return <div className="kb-lift">
-    <h3>{again ? t('Pair again') : t('Connect to my server')}</h3>
+    <h3>{again ? t('Pair again') : t('Sign in to GymOn')}</h3>
     <div className="muted small" style={{ marginBottom: 12 }}>
       {authMode === 'password'
-        ? t('Sign in to your account or create a profile on your GymOn server.')
+        ? t('Sign in to your account, or create your profile.')
         : again
-        ? t('Open Settings → Account → “Pair the mobile app” on your GymOn site in a browser and enter the new code shown there. What this phone kept is merged into your account.')
-        : t('Open Settings → Account → “Pair the mobile app” on the GymOn site you’re already signed into, then enter its address and the code shown there.')}
+        ? t('On your GymOn account in a browser, open Settings → Account → “Pair the mobile app” and enter the code shown there. What this phone kept is merged into your account.')
+        : t('Sign in with your e-mail, a pairing code from another device, or your password.')}
     </div>
     <Segmented
       options={[{ value: 'code', label: t('Pairing code') }, { value: 'password', label: t('Password') }]}
       value={authMode}
       onChange={m => { setError(''); setAuthMode(m) }}
     />
-    <div style={{ height: 12 }} />
-    <input ref={ref} className="input" placeholder={t('Server address (e.g. gym.example.com)')} value={url}
-      onFocus={onFocus} onChange={e => setUrl(e.target.value)} autoCapitalize="none" autoCorrect="off" inputMode="url" />
-    {plainHttp(url) && <div className="dim small" role="note" style={{ marginTop: 8, lineHeight: 1.45 }}>
-      {t('Plain http:// isn’t encrypted. Fine on your home network, but use https:// if your server is reachable from the internet.')}
-    </div>}
     {/* The server signs people in with its identity provider: that, in the phone's own browser,
         instead of a code from a browser that is already signed in. */}
     {provider && <>
@@ -226,6 +241,20 @@ export function ConnectSheet({ close, initialUrl = '', again = false, initialAut
       {error && <div className="small" role="alert" style={{ color: 'var(--red)', marginTop: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{error}</div>}
       <div style={{ height: 12 }} />
       <Button variant={provider ? undefined : 'primary'} onClick={go} disabled={busy}>{busy ? t('Connecting…') : t('Connect')}</Button>
+      <div className="dim small" style={{ margin: '14px 0 6px', textAlign: 'center' }}>{t('or sign in with your e-mail')}</div>
+      <form onSubmit={redeemMailCode} noValidate>
+        <input className="input" type="email" name="email" inputMode="email" autoComplete="email" placeholder={t('E-mail address')} maxLength={254}
+          value={email} onFocus={onFocus} onChange={e => setEmail(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+        {mailSent && <>
+          <div style={{ height: 10 }} />
+          <input className="input" name="one-time-code" inputMode="numeric" autoComplete="one-time-code" placeholder={t('Code from the e-mail')} maxLength={8}
+            value={mailCode} onFocus={onFocus} onChange={e => setMailCode(e.target.value.replace(/[^\d]/g, ''))} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
+        </>}
+        {error && <div className="small" role="alert" style={{ color: 'var(--red)', marginTop: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{error}</div>}
+        <div style={{ height: 12 }} />
+        <Button type="submit" variant={provider ? undefined : 'primary'} disabled={busy}>
+          {busy ? t('Connecting…') : mailSent ? t('Sign in') : t('Send me a code')}</Button>
+      </form>
     </> : <>
       <div style={{ height: 10 }} />
       <Segmented
@@ -264,7 +293,7 @@ export function ConnectSheet({ close, initialUrl = '', again = false, initialAut
       </form>
     </>}
     <div style={{ height: 10 }} />
-    <Button icon="key" onClick={() => openCfAccess(normalizeServerUrl(url) || '')} disabled={busy}>{t('Cloudflare Access')}</Button>
+    <Button icon="key" onClick={() => openCfAccess()} disabled={busy}>{t('Cloudflare Access')}</Button>
     <Button variant="ghost" className="dim" onClick={() => openLostAccess()} disabled={busy}>{t('Lost access?')}</Button>
   </div>
 }

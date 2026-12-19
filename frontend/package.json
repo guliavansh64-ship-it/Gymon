@@ -1,7 +1,7 @@
 {
   "name": "gymon-frontend",
   "private": true,
-  "version": "1.4.6",
+  "version": "1.5.9",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -30,11 +30,21 @@ function normalizeGatewayBaseUrl(value, provider) {
   return `${parsed.origin}${cleanPath}`;
 }
 
+// GymOn's own subscription prices, in paise as the gateway takes them: ₹99 a week, ₹299 a month,
+// ₹1,499 for six months and ₹2,499 a year. A price is a plan's, never the instance's, so an
+// operator changes one with PUT /api/admin/subscriptions/config without touching this list.
+export const GYMON_PLAN_PRICES = Object.freeze({
+  weekly: 9900,
+  monthly: 29900,
+  'six-months': 149900,
+  yearly: 249900,
+});
+
 export const DEFAULT_PLANS = Object.freeze([
-  { id: 'weekly', name: 'Weekly', description: '', durationDays: 7, durationMonths: 0, currency: null, priceMinor: null, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
-  { id: 'monthly', name: 'Monthly', description: '', durationDays: 0, durationMonths: 1, currency: null, priceMinor: null, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
-  { id: 'six-months', name: '6 Months', description: '', durationDays: 0, durationMonths: 6, currency: null, priceMinor: null, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
-  { id: 'yearly', name: 'Yearly', description: '', durationDays: 0, durationMonths: 12, currency: null, priceMinor: null, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
+  { id: 'weekly', name: 'Weekly', description: '', durationDays: 7, durationMonths: 0, currency: 'INR', priceMinor: GYMON_PLAN_PRICES.weekly, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
+  { id: 'monthly', name: 'Monthly', description: '', durationDays: 0, durationMonths: 1, currency: 'INR', priceMinor: GYMON_PLAN_PRICES.monthly, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
+  { id: 'six-months', name: '6 Months', description: '', durationDays: 0, durationMonths: 6, currency: 'INR', priceMinor: GYMON_PLAN_PRICES['six-months'], promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
+  { id: 'yearly', name: 'Yearly', description: '', durationDays: 0, durationMonths: 12, currency: 'INR', priceMinor: GYMON_PLAN_PRICES.yearly, promotionalPriceMinor: null, enabled: true, visible: true, trialAvailable: true, renewalPolicy: 'manual' },
 ]);
 
 function addUtcMonths(timestamp, months) {
@@ -179,6 +189,16 @@ export class SubscriptionSystem {
     this.fetch = fetchImpl;
     if (!Array.isArray(db.productPlans)) db.productPlans = structuredClone(DEFAULT_PLANS);
     else db.productPlans = db.productPlans.map(plan => ({ renewalPolicy: 'manual', ...plan }));
+    // A plan left unpriced by an earlier version (the price was never set anywhere) takes the
+    // listed price for its id, once. A price an operator has set, even a promotional one, is
+    // never overwritten here: only `null` is filled.
+    for (const plan of db.productPlans) {
+      if (plan.priceMinor != null || plan.currency) continue;
+      const listed = GYMON_PLAN_PRICES[plan.id];
+      if (listed == null) continue;
+      plan.priceMinor = listed;
+      plan.currency = 'INR';
+    }
 
     if (!db.productConfig || typeof db.productConfig !== 'object' || Array.isArray(db.productConfig)) {
       db.productConfig = { trialEnabled: true, trialDays: 7, renewalPolicy: 'manual', paymentGateway: null };

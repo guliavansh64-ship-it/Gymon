@@ -18,12 +18,12 @@ services:
         value: "1"
       - key: ALLOW_GUEST
         value: "1"
-      # Set these to your service's hostname once Render assigns it, then redeploy.
-      # RP_ID is the bare hostname; ORIGIN is the full https origin. Passkeys bind to RP_ID.
+      # The one hostname GymOn lives on. Passkeys bind to RP_ID, and every sign-in is checked
+      # against ORIGIN, so these must be the real address of this service, not a guess.
       - key: RP_ID
-        sync: false
+        value: gymon.toolsnetwork.online
       - key: ORIGIN
-        sync: false
+        value: https://gymon.toolsnetwork.online
       - key: ADMIN_USERNAME
         sync: false
       - key: ADMIN_PASSWORD

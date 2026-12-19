@@ -42,7 +42,7 @@ describe('Brazilian Portuguese locale', () => {
     // If the hash fails, review the changed keys and wording before accepting a new one. From
     // frontend/: node scripts/pt-br-inheritance-fingerprint.mjs --list
     // Reviewed change: “GymOn green” became “GymOn orange” in the source pack, with an explicit pt-BR override.
-    expect(fingerprint, 'pt-PT inheritance changed; review the inherited pt-BR wording').toBe('47ff3532437e688a32484401355c2b95064582f7d0299417c3276fd9450a059d')
+    expect(fingerprint, 'pt-PT inheritance changed; review the inherited pt-BR wording').toBe('980c82b97e411ffdba4e28049a30a1afaca68351c1cce5e580e83d608a0af557')
   })
 
   // pt-PT labelled Unpair 'Desfazer': Undo, in Portuguese (it is pt-BR's Undo), on the button that
